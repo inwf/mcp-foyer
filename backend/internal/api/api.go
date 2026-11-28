@@ -14,10 +14,12 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"mcp-foyer/internal/access"
 	"mcp-foyer/internal/config"
 	"mcp-foyer/internal/events"
 	"mcp-foyer/internal/gateway"
@@ -47,6 +49,9 @@ type Options struct {
 
 	// Security carries the allowlist and the concurrency limits.
 	Security config.Security
+
+	// Credentials protects the management surface and identifies MCP clients.
+	Credentials *access.Credentials
 
 	// MCP serves the aggregated MCP endpoint. It is supplied as a plain
 	// handler so that this package does not depend on the gateway for
@@ -100,6 +105,8 @@ type API struct {
 	log     *slog.Logger
 	engine  *gin.Engine
 	started time.Time
+	logins  *oauthLogins
+	applyMu sync.Mutex
 
 	// connections is set when a connection limit is in force, so that the
 	// health endpoint can report the count.
@@ -133,6 +140,7 @@ func New(opts Options) (*API, error) {
 	}
 
 	a := &API{opts: opts, log: opts.Logger, started: opts.Now()}
+	a.logins = newOAuthLogins()
 	a.hub = newHub(opts.Logger.With(logging.AttrModule, logging.ModuleWS))
 	a.hub.watch(opts.Bus)
 	if web, present := newStaticFiles(opts.WebUI); present {
@@ -148,6 +156,7 @@ func (a *API) Handler() http.Handler { return a.engine }
 // Close disconnects every event-stream client and stops watching the
 // bus. The HTTP server is shut down separately by whoever owns it.
 func (a *API) Close() {
+	a.logins.close()
 	a.hub.close()
 }
 
@@ -201,6 +210,9 @@ func (a *API) buildEngine(list *allowlist) *gin.Engine {
 		recoveryMiddleware(a.log),
 		allowlistMiddleware(list, a.log),
 	)
+	if a.opts.Credentials != nil {
+		engine.Use(requireAdministrator(a.opts.Credentials))
+	}
 
 	a.mountMCP(engine)
 
@@ -228,7 +240,11 @@ func (a *API) mountMCP(engine *gin.Engine) {
 	if a.opts.MCP == nil {
 		return
 	}
-	engine.Any(MCPPath, gin.WrapH(a.opts.MCP))
+	handler := a.opts.MCP
+	if a.opts.Credentials != nil {
+		handler = requireAgent(a.opts.Credentials, handler)
+	}
+	engine.Any(MCPPath, gin.WrapH(handler))
 }
 
 // registerRoutes adds the management API.
@@ -260,6 +276,9 @@ func (a *API) registerRoutes(api gin.IRoutes) {
 	api.DELETE("/servers/:name", a.handleDeleteServer)
 	api.POST("/servers/:name/connect", a.handleConnectServer)
 	api.POST("/servers/:name/disconnect", a.handleDisconnectServer)
+	api.POST("/servers/:name/oauth/login", a.handleOAuthLogin)
+	api.DELETE("/servers/:name/oauth", a.handleForgetOAuth)
+	api.GET("/oauth/callback", a.handleOAuthCallback)
 	api.GET("/servers/:name/tools", a.handleServerTools)
 	api.POST("/servers/:name/tools/:tool/call", a.handleCallServerTool)
 	api.GET("/servers/:name/resources", a.handleServerResources)

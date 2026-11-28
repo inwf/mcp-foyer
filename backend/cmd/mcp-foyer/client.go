@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/pflag"
 
+	"mcp-foyer/internal/access"
 	"mcp-foyer/internal/api"
 	"mcp-foyer/internal/config"
 )
@@ -47,13 +49,14 @@ type clientOptions struct {
 
 func (o *clientOptions) bind(flags *pflag.FlagSet) {
 	flags.StringVar(&o.address, "address", "",
-		"host:port of the running instance (default: from the configuration)")
+		"host:port or HTTPS origin of the running instance (default: from the configuration)")
 }
 
 // gatewayClient reaches a running instance's management API.
 type gatewayClient struct {
-	base string
-	http *http.Client
+	base        string
+	http        *http.Client
+	credentials *access.Credentials
 }
 
 // connect works out where the gateway should be and prepares to call it.
@@ -64,10 +67,29 @@ func (o *clientOptions) connect() (*gatewayClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &gatewayClient{
-		base: "http://" + address,
-		http: &http.Client{Timeout: clientTimeout},
-	}, nil
+	if !strings.Contains(address, "://") {
+		address = "http://" + address
+	}
+	origin, err := url.Parse(address)
+	if err != nil || (origin.Scheme != "http" && origin.Scheme != "https") ||
+		origin.Hostname() == "" || origin.User != nil || origin.RawQuery != "" ||
+		origin.Fragment != "" || (origin.Path != "" && origin.Path != "/") {
+		return nil, usagef("--address must specify host:port or an HTTP(S) origin")
+	}
+	credentials, err := access.Load()
+	if err != nil {
+		return nil, err
+	}
+	if credentials != nil && origin.Scheme == "http" &&
+		origin.Hostname() != "localhost" && !net.ParseIP(origin.Hostname()).IsLoopback() {
+		return nil, fmt.Errorf("administrator credentials require HTTPS or a loopback address")
+	}
+	client := &http.Client{Timeout: clientTimeout}
+	if credentials != nil {
+		// A redirect must not choose where the CLI presents the administrator password.
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	return &gatewayClient{base: strings.TrimSuffix(origin.String(), "/"), http: client, credentials: credentials}, nil
 }
 
 func (o *clientOptions) resolveAddress() (string, error) {
@@ -142,6 +164,9 @@ func (c *gatewayClient) do(ctx context.Context, method, path string, body, out a
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	if c.credentials != nil {
+		request.SetBasicAuth(access.AdminUser, c.credentials.AdminPassword())
 	}
 
 	response, err := c.http.Do(request)

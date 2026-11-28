@@ -112,6 +112,45 @@ func TestANewSecretReplacesTheOldOne(t *testing.T) {
 	}
 }
 
+func TestTheSavedOAuthSecretBelongsToItsRegisteredClient(t *testing.T) {
+	h := start(t, func(o *api.Options) {
+		o.Configs = configs(t, func(cfg *config.Config) {
+			s := config.DefaultMCPServer()
+			s.Transport, s.URL = config.TransportStreamableHTTP, "https://resource.example/mcp"
+			s.OAuth = &config.OAuth{Issuer: "https://issuer.example", ClientID: "foyer", ClientSecret: "original-secret"}
+			cfg.MCPServers = map[string]config.MCPServer{"remote": s}
+		})
+	})
+
+	var read configResponse
+	decode(t, h.get(t, "/api/config"), http.StatusOK, &read)
+	edited := configFromWire(t, read.Config)
+	oauth := edited.MCPServers["remote"].OAuth
+	if oauth == nil || oauth.ClientSecret != config.RedactedValue {
+		t.Fatal("the settings page must receive a masked OAuth secret")
+	}
+	save := func(status int) {
+		t.Helper()
+		decode(t, h.do(t, http.MethodPut, "/api/config", map[string]any{"config": toWire(t, edited)}), status, nil)
+	}
+	edited.Logging.Level = config.LevelWarn
+	save(http.StatusOK)
+	oauth.Issuer = "https://another-issuer.example"
+	save(http.StatusUnprocessableEntity)
+	oauth.Issuer, oauth.ClientID = "https://issuer.example", "another-client"
+	save(http.StatusUnprocessableEntity)
+
+	stored := h.Configs.Get().MCPServers["remote"].OAuth
+	if stored.Issuer != "https://issuer.example" || stored.ClientID != "foyer" || stored.ClientSecret != "original-secret" {
+		t.Fatal("a masked edit changed the registered client or its secret")
+	}
+	oauth.ClientSecret = "replacement-secret"
+	save(http.StatusOK)
+	if got := h.Configs.Get().MCPServers["remote"].OAuth; got.ClientID != "another-client" || got.ClientSecret != oauth.ClientSecret {
+		t.Fatal("an explicitly replaced registration was not saved")
+	}
+}
+
 // Credentials in a URL are hidden the same way, so they have to be
 // restored the same way.
 func TestURLCredentialsSurviveARoundTrip(t *testing.T) {

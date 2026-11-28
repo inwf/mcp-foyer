@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -30,8 +31,12 @@ type Conn struct {
 	name    string
 	version string
 	deps    Deps
+	grant   *oauthGrant
+	// A connection waiting on browser consent has no automatic retry.
+	waitingForLogin atomic.Bool
 	// Serializes opening and closing a session, including idle wakeups.
 	transition chan struct{}
+	retired    bool // guarded by transition
 
 	mu        sync.RWMutex
 	cfg       config.MCPServer
@@ -107,6 +112,9 @@ func (c *Conn) Connect(ctx context.Context) error {
 }
 
 func (c *Conn) connect(ctx context.Context) error {
+	if c.retired {
+		return ErrNotConnected
+	}
 	c.mu.Lock()
 	if c.session != nil {
 		c.mu.Unlock()
@@ -120,6 +128,7 @@ func (c *Conn) connect(ctx context.Context) error {
 	c.deps.notify(c.name, ChangeStatus)
 
 	session, cmd, stderr, err := c.dial(ctx, cfg)
+	c.waitingForLogin.Store(errors.Is(err, errLoginRequired))
 	if err != nil {
 		c.fail(err)
 		return err
@@ -229,6 +238,22 @@ func (c *Conn) Close() error {
 	defer func() { <-c.transition }()
 	c.closeSession(StateDisconnected)
 	return nil
+}
+
+// retire permanently closes this connection before the replacement becomes
+// visible. An in-flight browser login must stop owning the credentials, but
+// the SDK still needs the current account to delete its remote session.
+func (c *Conn) retire(next *oauthGrant) {
+	c.transition <- struct{}{}
+	defer func() { <-c.transition }()
+	c.retired = true
+	if g := c.grant; g != nil {
+		g.mu.Lock()
+		g.state = grantClosing
+		g.mu.Unlock()
+	}
+	c.closeSession(StateDisconnected)
+	c.retireOAuth(next)
 }
 
 func (c *Conn) closeSession(state State) {
@@ -521,14 +546,25 @@ func (c *Conn) dialStreamableHTTP(ctx context.Context, cfg config.MCPServer) (*m
 		return nil, fmt.Errorf("configure %s: %w", c.name, err)
 	}
 
-	session, err := c.newClient().Connect(ctx, &mcp.StreamableClientTransport{
+	transport := &mcp.StreamableClientTransport{
 		Endpoint:   cfg.URL,
 		HTTPClient: httpClient,
 
 		// The standalone SSE stream is left on: it is how the server
 		// reports that its tool or resource list changed, which is what
 		// the handlers in newClient act on.
-	}, nil)
+	}
+	if cfg.OAuth != nil {
+		if c.grant == nil {
+			return nil, errors.New("no OAuth credential directory is configured")
+		}
+		authClient, err := oauthHTTPClient(cfg)
+		if err != nil {
+			return nil, err
+		}
+		transport.OAuthHandler = &upstreamBearer{grant: c.grant, client: authClient}
+	}
+	session, err := c.newClient().Connect(ctx, transport, nil)
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s (%s): %w", c.name, cfg.URL, err)
 	}

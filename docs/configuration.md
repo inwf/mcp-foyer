@@ -115,6 +115,11 @@ debug 一起出来，每台上游服务器的絮语和每个 HTTP 请求都在�
 
 ## `security`
 
+通过环境变量 `MCP_FOYER_AUTH_FILE` 指定网关凭据文件的路径即可启用入口身份验证。
+控制台和管理 CLI 使用管理员密码，Agent 使用各自的 Bearer 令牌。凭据文件的格式、
+客户端命令与 Docker 挂载方法见 [Agent 接入说明](../README.zh-CN.md#为每个-agent-设置访问令牌)。
+启用身份验证后，网关仍会检查下列网络访问规则。
+
 | 字段                    | 默认                            | 说明                          |
 | ----------------------- | ------------------------------- | ----------------------------- |
 | `allowedNetworks`       | `["127.0.0.1/32", "::1/128"]`   | 允许连接的 CIDR 列表           |
@@ -240,6 +245,7 @@ fulfil it\nQuery: "`，文档不加。模型需要什么前缀以它自己的说
 | `url`          | streamable-http | —       | 服务端点，**必填**                            |
 | `headers`      | streamable-http | *(空)* | 每个请求都会带上的请求头，如 `Authorization`   |
 | `proxy`        | streamable-http | *(空)* | 走 HTTP 代理连接。不写则沿用 `HTTP_PROXY` 等环境变量 |
+| `oauth`        | streamable-http | *(空)* | 开启浏览器授权。填写 `{}` 时由网关向授权服务动态注册客户端 |
 
 设置空闲回收后，网关启动时连接上游并读取工具和资源目录。超过设定时间后，
 网关关闭上游会话，stdio 子进程退出，控制台显示“已休眠”。搜索、浏览和查看
@@ -324,6 +330,30 @@ mcpServers:
 
 命令行等价写法见 `mcp-foyer guide --section 添加上游服务器`。
 
+### 在网关登录上游服务
+
+在控制台添加 HTTP 服务器，启用 OAuth，保存后进入服务器详情，点击“登录并授权”，
+在上游服务的页面选择账号并同意授权。接入同一网关的 Agent 随后都以这个账号的权限
+调用该上游。每个独立上游各自授权一次。服务端点与控制台使用 HTTPS，本机回环地址也支持 HTTP。
+有些上游允许匿名查看目录，调用特定工具时才要求权限。遇到这种情况，在详情页完成该工具所需的授权，然后重新调用工具。
+
+```yaml
+mcpServers:
+  documents:
+    transport: streamable-http
+    url: https://documents.example.com/mcp
+    oauth: {}
+```
+
+如果上游要求预先注册客户端，将控制台地址加上 `/api/oauth/callback` 作为回调地址。
+例如本机默认地址为 `http://127.0.0.1:7788/api/oauth/callback`。在 `oauth` 中填写
+上游分配的 `clientId` 和对应授权服务的 `issuer`。机密客户端还需填写 `clientSecret`。
+反向代理需要保留控制台公开地址的 Host 请求头。
+
+网关将授权保存在数据目录的 `oauth/` 中，配置导出与 Agent 的连接配置均不包含上游令牌。
+上游签发刷新令牌时，网关会自动续期。上游撤销授权或要求新增权限时，请在详情页重新授权。
+从详情页删除本地授权会清除网关保存的凭据并断开连接。需要在提供方撤销授权时，请使用其账号管理页面。
+
 ## 数据目录
 
 配置、日志与运行时状态都在数据目录里，**不会写到主目录**：
@@ -334,6 +364,7 @@ data/
   logs/mcp-foyer.log
   usage.json
   embeddings.bin
+  oauth/
 ```
 
 `usage.json` 是工具使用计数：模型通过 `search_tools` 搜到、通过 `call_tool` 或

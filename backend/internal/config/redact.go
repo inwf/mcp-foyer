@@ -79,6 +79,9 @@ func (s MCPServer) Redact() MCPServer {
 
 	redactSecretValues(out.Env)
 	redactSecretValues(out.Headers)
+	if out.OAuth != nil && out.OAuth.ClientSecret != "" {
+		out.OAuth.ClientSecret = RedactedValue
+	}
 
 	// Credentials embedded in a URL are secret regardless of the key
 	// they are stored under.

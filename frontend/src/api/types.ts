@@ -51,7 +51,11 @@ export interface MCPServer {
   url?: string;
   headers?: Record<string, string>;
   proxy?: string;
-
+  oauth?: {
+    issuer?: string;
+    clientId?: string;
+    clientSecret?: string;
+  };
 
   /** Empty or absent exposes no tools. */
   exposedTools?: string[];
@@ -236,6 +240,7 @@ export interface ServerView {
   name: string;
   config: MCPServer;
   status: ServerStatus;
+  authorized?: boolean;
   /** How many of the server's tools the gateway actually offers in its
    *  `tools/list`. The gateway computes this: it needs the configured
    *  list and the tools the server currently has, and only it holds
@@ -431,6 +436,7 @@ export const ERROR_CODES = [
   'validation_failed',
   'not_found',
   'conflict',
+  'unauthorized',
   'forbidden',
   'too_many_requests',
   'unavailable',

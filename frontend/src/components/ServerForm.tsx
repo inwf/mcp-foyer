@@ -41,6 +41,8 @@ export interface ServerFormValues {
   url: string;
   headers: Record<string, string>;
   proxy: string;
+  oauthMode: 'none' | 'dynamic' | 'registered';
+  oauth: NonNullable<MCPServer['oauth']>;
   exposedTools: string[];
 }
 
@@ -58,6 +60,8 @@ function emptyValues(): ServerFormValues {
     url: '',
     headers: {},
     proxy: '',
+    oauthMode: 'none',
+    oauth: {},
     exposedTools: [],
   };
 }
@@ -76,6 +80,12 @@ function valuesFrom(name: string, server: MCPServer): ServerFormValues {
     url: server.url ?? '',
     headers: server.headers ?? {},
     proxy: server.proxy ?? '',
+    oauthMode: server.oauth ? (Object.keys(server.oauth).length ? 'registered' : 'dynamic') : 'none',
+    oauth: {
+      issuer: server.oauth?.issuer ?? '',
+      clientId: server.oauth?.clientId ?? '',
+      clientSecret: server.oauth?.clientSecret ?? '',
+    },
     exposedTools: server.exposedTools ?? [],
   };
 }
@@ -114,6 +124,13 @@ export function serverFrom(values: ServerFormValues, original?: MCPServer): MCPS
     if (values.url.trim()) server.url = values.url.trim();
     if (Object.keys(values.headers).length) server.headers = values.headers;
     if (values.proxy.trim()) server.proxy = values.proxy.trim();
+    if (values.oauthMode === 'dynamic') server.oauth = {};
+    if (values.oauthMode === 'registered') {
+      server.oauth = {};
+      if (values.oauth.issuer?.trim()) server.oauth.issuer = values.oauth.issuer.trim();
+      if (values.oauth.clientId?.trim()) server.oauth.clientId = values.oauth.clientId.trim();
+      if (values.oauth.clientSecret) server.oauth.clientSecret = values.oauth.clientSecret;
+    }
   }
 
   return server;
@@ -147,10 +164,12 @@ const FIELD_NAMES = [
   'url',
   'headers',
   'proxy',
+  'oauth',
   'exposedTools',
 ] as const satisfies ReadonlyArray<keyof ServerFormValues>;
 
 type FieldName = (typeof FIELD_NAMES)[number];
+type FormField = FieldName | 'oauthMode' | ['oauth', keyof ServerFormValues['oauth']];
 
 function isFieldName(value: string): value is FieldName {
   return (FIELD_NAMES as ReadonlyArray<string>).includes(value);
@@ -169,15 +188,21 @@ function isFieldName(value: string): value is FieldName {
 function markFields(
   fields: FieldError[],
   name: string,
-): Array<{ name: FieldName; errors: string[] }> {
+): Array<{ name: FormField; errors: string[] }> {
   const prefix = `mcpServers.${name}.`;
-  const marked: Array<{ name: FieldName; errors: string[] }> = [];
+  const marked: Array<{ name: FormField; errors: string[] }> = [];
 
   for (const field of fields) {
     const path = field.field.startsWith(prefix)
       ? field.field.slice(prefix.length)
       : field.field;
-    if (isFieldName(path)) marked.push({ name: path, errors: [field.message] });
+    if (isFieldName(path)) {
+      marked.push({ name: path === 'oauth' ? 'oauthMode' : path, errors: [field.message] });
+      continue;
+    }
+    for (const key of ['issuer', 'clientId', 'clientSecret'] as const) {
+      if (path === `oauth.${key}`) marked.push({ name: ['oauth', key], errors: [field.message] });
+    }
   }
   return marked;
 }
@@ -230,6 +255,7 @@ function FormBody({
   const initial = editing ? valuesFrom(editing.name, editing.server) : emptyValues();
 
   const [form] = Form.useForm<ServerFormValues>();
+  const oauthMode = Form.useWatch('oauthMode', form);
   const [transport, setTransport] = useState<Transport>(initial.transport);
   const [original, setOriginal] = useState(editing?.server);
   const [failure, setFailure] = useState<string | null>(null);
@@ -421,6 +447,46 @@ function FormBody({
             <Form.Item name="proxy" label={t('form.proxy')}>
               <Input className="mono" placeholder="http://127.0.0.1:7890" />
             </Form.Item>
+
+            <Form.Item name="oauthMode" label={t('form.oauth')} extra={t('form.oauthHint')}>
+              <Segmented
+                block
+                options={[
+                  { value: 'none', label: t('form.oauthOff') },
+                  { value: 'dynamic', label: t('form.oauthDynamic') },
+                  { value: 'registered', label: t('form.oauthRegistered') },
+                ]}
+              />
+            </Form.Item>
+
+            {oauthMode === 'registered' && (
+              <>
+                <Form.Item
+                  name={['oauth', 'issuer']}
+                  label={t('form.oauthIssuer')}
+                  rules={[{ required: true, whitespace: true, message: t('form.required') }]}
+                >
+                  <Input className="mono" placeholder="https://auth.example.com" />
+                </Form.Item>
+                <Form.Item
+                  name={['oauth', 'clientId']}
+                  label={t('form.oauthClientId')}
+                  rules={[{ required: true, whitespace: true, message: t('form.required') }]}
+                >
+                  <Input className="mono" autoComplete="off" />
+                </Form.Item>
+                <Form.Item name={['oauth', 'clientSecret']} label={t('form.oauthClientSecret')}>
+                  <Input.Password autoComplete="new-password" />
+                </Form.Item>
+                <Form.Item
+                  label={t('form.oauthCallback')}
+                  htmlFor="oauth-callback"
+                  extra={t('form.oauthCallbackHint')}
+                >
+                  <Input id="oauth-callback" readOnly value={`${window.location.origin}/api/oauth/callback`} />
+                </Form.Item>
+              </>
+            )}
           </>
         )}
 

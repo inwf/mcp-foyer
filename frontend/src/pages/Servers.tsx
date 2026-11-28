@@ -7,17 +7,13 @@ import type { ColumnsType } from 'antd/es/table';
 import {
   DeleteOutlined,
   EditOutlined,
-  PlayCircleOutlined,
   ImportOutlined,
   PlusOutlined,
-  ReloadOutlined,
   SearchOutlined,
-  StopOutlined,
 } from '@ant-design/icons';
 import { endpoints } from '@/api/endpoints';
 import { keys } from '@/api/query';
 import type { ServerState, ServerView } from '@/api/types';
-import { serverAvailable } from '@/api/types';
 import { useServerActions } from '@/hooks/use-server-actions';
 import { IconButton } from '@/components/IconButton';
 import { Panel } from '@/components/Panel';
@@ -26,6 +22,7 @@ import { StateBadge } from '@/components/StateBadge';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { Nothing } from '@/components/Nothing';
 import { ServerForm } from '@/components/ServerForm';
+import { ServerConnectionActions } from '@/components/ServerConnectionActions';
 import { ImportServers } from '@/components/ImportServers';
 import { ellipsize, endpointOf } from '@/lib/format';
 import { cx } from '@/lib/cx';
@@ -57,7 +54,7 @@ function matches(server: ServerView, needle: string): boolean {
 
 export default function Servers() {
   const { t } = useTranslation();
-  const { connect, disconnect, remove } = useServerActions();
+  const actions = useServerActions();
 
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<'all' | ServerState>('all');
@@ -145,67 +142,33 @@ export default function Servers() {
     {
       title: t('servers.actions'),
       key: 'actions',
-      width: 192,
+      width: 212,
       align: 'right',
-      render: (_, server) => {
-        const live = serverAvailable(server.status.state);
-        const busy =
-          (connect.isPending && connect.variables === server.name) ||
-          (disconnect.isPending && disconnect.variables === server.name);
+      render: (_, server) => (
+        <span className={styles.actions}>
+          <ServerConnectionActions server={server} actions={actions} compact />
 
-        return (
-          <span className={styles.actions}>
-            {live ? (
-              <>
-                <IconButton
-                  label={t('servers.reconnect')}
-                  icon={<ReloadOutlined />}
-                  loading={busy}
-                  onClick={() => connect.mutate(server.name)}
-                />
-                <IconButton
-                  label={t('servers.disconnect')}
-                  icon={<StopOutlined />}
-                  loading={busy}
-                  onClick={() => disconnect.mutate(server.name)}
-                />
-              </>
-            ) : (
-              <Button
-                size="small"
-                icon={<PlayCircleOutlined aria-hidden />}
-                loading={busy}
-                onClick={() => connect.mutate(server.name)}
-              >
-                {t('servers.connect')}
-              </Button>
-            )}
+          <Button
+            type="text"
+            size="small"
+            icon={<EditOutlined aria-hidden />}
+            onClick={() => setEditing(server)}
+          >
+            {t('servers.edit')}
+          </Button>
 
-            <Button
-              type="text"
-              size="small"
-              icon={<EditOutlined aria-hidden />}
-              onClick={() => setEditing(server)}
-            >
-              {t('servers.edit')}
-            </Button>
-
-            {/* Deleting stops a running process and drops the
-                configuration, neither of which can be undone from
-                here, so it asks. */}
-            <Popconfirm
-              title={t('servers.deleteConfirm', { name: server.name })}
-              description={t('servers.deleteHint')}
-              okText={t('common.confirm')}
-              cancelText={t('common.cancel')}
-              okButtonProps={{ danger: true }}
-              onConfirm={() => remove.mutate(server.name)}
-            >
-              <IconButton label={t('servers.delete')} icon={<DeleteOutlined />} danger />
-            </Popconfirm>
-          </span>
-        );
-      },
+          <Popconfirm
+            title={t('servers.deleteConfirm', { name: server.name })}
+            description={t('servers.deleteHint')}
+            okText={t('common.confirm')}
+            cancelText={t('common.cancel')}
+            okButtonProps={{ danger: true }}
+            onConfirm={() => actions.remove.mutate(server.name)}
+          >
+            <IconButton label={t('servers.delete')} icon={<DeleteOutlined />} danger />
+          </Popconfirm>
+        </span>
+      ),
     },
   ];
 

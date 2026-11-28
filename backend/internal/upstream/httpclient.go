@@ -1,9 +1,13 @@
 package upstream
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"time"
 
 	"mcp-foyer/internal/config"
 )
@@ -37,9 +41,9 @@ func httpClientFor(cfg config.MCPServer) (*http.Client, error) {
 		transport.Proxy = http.ProxyURL(proxy)
 	}
 
-	var rt http.RoundTripper = transport
-	if len(cfg.Headers) > 0 {
-		rt = &headerRoundTripper{next: rt, headers: cfg.Headers}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = config.DefaultMCPServer().Timeout
 	}
 
 	// Deliberately no Client.Timeout. It bounds the whole exchange
@@ -49,25 +53,59 @@ func httpClientFor(cfg config.MCPServer) (*http.Client, error) {
 	// list-changed notifications stop arriving. Per-request deadlines
 	// come from the context at each call site, which is where the
 	// server's configured timeout is applied.
-	return &http.Client{Transport: rt}, nil
-}
-
-// headerRoundTripper adds the configured headers to every request, which
-// is how an upstream that wants an API key or a tenant header is reached.
-//
-// The headers are applied last and overwrite what the SDK set, because
-// the point of configuring one is to control what gets sent.
-type headerRoundTripper struct {
-	next    http.RoundTripper
-	headers map[string]string
-}
-
-func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	// A RoundTripper must not modify the request it is given: the caller
-	// still owns it, and the transport may retry with the original.
-	clone := req.Clone(req.Context())
-	for name, value := range h.headers {
-		clone.Header.Set(name, value)
+	client := &http.Client{Transport: &upstreamTransport{Transport: transport, headers: cfg.Headers, deleteTimeout: timeout}}
+	if len(cfg.Headers) != 0 || cfg.OAuth != nil {
+		client.CheckRedirect = sameOriginRedirect
 	}
-	return h.next.RoundTrip(clone)
+	return client, nil
+}
+
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	first := via[0].URL
+	if req.URL.Scheme != first.Scheme || req.URL.Host != first.Host {
+		return http.ErrUseLastResponse
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
+}
+
+type upstreamTransport struct {
+	*http.Transport
+	headers       map[string]string
+	deleteTimeout time.Duration
+}
+
+func (t *upstreamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if len(t.headers) > 0 {
+		req = req.Clone(req.Context())
+		for name, value := range t.headers {
+			req.Header.Set(name, value)
+		}
+	}
+	if req.Method != http.MethodDelete {
+		return t.Transport.RoundTrip(req)
+	}
+	// The SDK deletes a session with its lifetime context, which it
+	// cancels only after DELETE finishes. Bound that final exchange so
+	// an unavailable upstream cannot hold reconfiguration or shutdown.
+	ctx, cancel := context.WithTimeout(req.Context(), t.deleteTimeout)
+	resp, err := t.Transport.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &sessionDeleteBody{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+type sessionDeleteBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *sessionDeleteBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }

@@ -1,17 +1,14 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Button, Popconfirm, Skeleton, Switch, Table, Tabs, Tooltip } from 'antd';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Alert, Button, Popconfirm, Skeleton, Switch, Table, Tabs, Tooltip } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   ArrowLeftOutlined,
   DeleteOutlined,
   EditOutlined,
   EyeOutlined,
-  PlayCircleOutlined,
-  ReloadOutlined,
-  StopOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { endpoints } from '@/api/endpoints';
@@ -27,6 +24,7 @@ import { ErrorNotice } from '@/components/ErrorNotice';
 import { Nothing } from '@/components/Nothing';
 import { LogView } from '@/components/LogView';
 import { ServerForm } from '@/components/ServerForm';
+import { ServerConnectionActions } from '@/components/ServerConnectionActions';
 import { ToolCallDialog } from '@/components/ToolCallDialog';
 import { endpointOf, fullTime, relative } from '@/lib/format';
 import { cx } from '@/lib/cx';
@@ -50,7 +48,10 @@ function Fact({ label, value, muted }: { label: string; value: string; muted?: b
   );
 }
 
-function OverviewTab({ server }: { server: ServerView }) {
+function OverviewTab({ server, forgetAuthorization }: {
+  server: ServerView;
+  forgetAuthorization: ReturnType<typeof useServerActions>['forgetAuthorization'];
+}) {
   const { t } = useTranslation();
   const { status, config } = server;
 
@@ -78,6 +79,33 @@ function OverviewTab({ server }: { server: ServerView }) {
             label={t('form.enabled')}
             value={config.enabled ? t('common.yes') : t('common.no')}
           />
+          {config.oauth && (
+            <div className={styles.fact}>
+              <Fact
+                label={t('server.oauth')}
+                value={t(server.authorized ? 'server.oauthSaved' : 'server.oauthPending')}
+              />
+              {server.authorized && (
+                <Popconfirm
+                  title={t('server.oauthForgetConfirm', { name: server.name })}
+                  description={t('server.oauthForgetHint')}
+                  okText={t('server.oauthForget')}
+                  cancelText={t('common.cancel')}
+                  okButtonProps={{ danger: true }}
+                  onConfirm={() => forgetAuthorization.mutate(server.name)}
+                >
+                  <Button
+                    size="small"
+                    danger
+                    loading={forgetAuthorization.isPending}
+                    style={{ justifySelf: 'start' }}
+                  >
+                    {t('server.oauthForget')}
+                  </Button>
+                </Popconfirm>
+              )}
+            </div>
+          )}
 
           <Fact
             label={t('server.pid')}
@@ -321,8 +349,10 @@ function ResourcesTab({ server }: { server: ServerView }) {
 export default function ServerDetail() {
   const { t } = useTranslation();
   const { name = '', tab } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { connect, disconnect, remove } = useServerActions();
+  const actions = useServerActions();
+  const { remove, forgetAuthorization } = actions;
   const [editing, setEditing] = useState(false);
 
   const server = useQuery({
@@ -339,7 +369,6 @@ export default function ServerDetail() {
   }
 
   const view = server.data;
-  const live = serverAvailable(view.status.state);
 
   return (
     <div className={styles.page}>
@@ -356,33 +385,7 @@ export default function ServerDetail() {
 
         <span className={styles.spacer} />
 
-        {live ? (
-          <>
-            <Button
-              icon={<ReloadOutlined aria-hidden />}
-              loading={connect.isPending}
-              onClick={() => connect.mutate(view.name)}
-            >
-              {t('servers.reconnect')}
-            </Button>
-            <Button
-              icon={<StopOutlined aria-hidden />}
-              loading={disconnect.isPending}
-              onClick={() => disconnect.mutate(view.name)}
-            >
-              {t('servers.disconnect')}
-            </Button>
-          </>
-        ) : (
-          <Button
-            type="primary"
-            icon={<PlayCircleOutlined aria-hidden />}
-            loading={connect.isPending}
-            onClick={() => connect.mutate(view.name)}
-          >
-            {t('servers.connect')}
-          </Button>
-        )}
+        <ServerConnectionActions server={view} actions={actions} />
 
         <Button icon={<EditOutlined aria-hidden />} onClick={() => setEditing(true)}>
           {t('servers.edit')}
@@ -407,6 +410,21 @@ export default function ServerDetail() {
         </Popconfirm>
       </div>
 
+      {searchParams.get('oauth') === 'denied' && (
+        <Alert
+          type="info"
+          showIcon
+          title={t('server.oauthDenied')}
+          closable={{
+            onClose: () => {
+              const next = new URLSearchParams(searchParams);
+              next.delete('oauth');
+              setSearchParams(next, { replace: true });
+            },
+          }}
+        />
+      )}
+
       {/* The tab is in the URL, so a link to a server's logs is a link
           someone can send. */}
       <Tabs
@@ -416,7 +434,7 @@ export default function ServerDetail() {
           {
             key: 'overview',
             label: t('server.overview'),
-            children: <OverviewTab server={view} />,
+            children: <OverviewTab server={view} forgetAuthorization={forgetAuthorization} />,
           },
           { key: 'tools', label: t('server.tools'), children: <ToolsTab server={view} /> },
           {

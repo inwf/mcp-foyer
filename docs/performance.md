@@ -234,6 +234,19 @@ SDK 会解析 `tools/list`，再检查系统工具自查、带 schema 的分页�
 以及把搜索结果的 schema 字段改成会生成布尔属性 schema 的类型，均确认对应测试失败，
 再恢复正确代码。
 
+### OAuth 互操作测试
+
+从仓库根目录执行以下命令，使用 Node.js 的 `oidc-provider` 运行独立的授权服务。
+测试通过 HTTP 完成授权码交换、刷新令牌轮换和客户端注册，并验证两个 Agent
+通过同一份授权调用工具，以及网关重启后继续使用该授权。
+
+```bash
+mkdir -p scratch/oauth-interop
+pnpm --dir scratch/oauth-interop add oidc-provider@9.15.1
+go -C backend test -race ./cmd/mcp-foyer -run TestTwoAgentsShareOne -count=1 \
+  -args -oauth-provider-dir="$PWD/scratch/oauth-interop"
+```
+
 ## 测自己的真实使用场景
 
 用单独的数据目录和配置，保留日常实例。先选 10 台、30 台、100 台测试上游，

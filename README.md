@@ -105,6 +105,8 @@ Upstream servers need their own runtimes. For example, an `npx`-based stdio serv
 
 Open the web console, go to **Servers** (服务器), and add a server or import existing configuration. Choose **stdio** for a local command or **streamable-http** for a remote MCP URL.
 
+For an HTTP server that uses OAuth, select **自动注册** (dynamic registration), save the server, then choose **登录并授权** (sign in and authorize) on its detail page. If the provider requires a registered application, select **使用已有客户端** and enter its issuer and client credentials. Every Agent connected to this gateway uses the account authorized for that upstream. Foyer stores and refreshes the grant in its data directory.
+
 For a filesystem server inside Docker, you can also use the CLI:
 
 ```bash
@@ -141,8 +143,41 @@ claude mcp add --transport http mcp-foyer http://127.0.0.1:7788/mcp
 
 Then ask your model to find a tool for a task, such as listing files in the directory you configured. You can leave every upstream tool unexposed: discovery and calls still work through the four system tools.
 
-> [!IMPORTANT]
-> MCP Foyer has no built-in authentication. Keep the management interface and MCP endpoint on loopback or behind access controls you trust. The management API can configure commands to run on the host or inside the container.
+### Authenticate each Agent
+
+The default deployment restricts clients through `security.allowedNetworks`. To enable authentication, create a private JSON file such as `data/access.json`. Generate each value separately with `openssl rand -hex 32` and set the file's permissions to `0600`.
+
+```json
+{
+  "adminPassword": "<random administrator password>",
+  "agents": {
+    "claude": "<random Claude Code token>",
+    "codex": "<random Codex token>"
+  }
+}
+```
+
+```bash
+export MCP_FOYER_AUTH_FILE="$PWD/data/access.json"
+mcp-foyer serve
+```
+
+Open the console and sign in as `admin` with the administrator password. Management CLI commands read credentials from the same file. Each Agent connects to the same `/mcp` URL and sends its own `Authorization: Bearer <token>` header with every HTTP request. For Claude Code, store its token in `FOYER_CLAUDE_TOKEN` and run
+
+```bash
+claude mcp add --transport http mcp-foyer http://127.0.0.1:7788/mcp \
+  --header "Authorization: Bearer ${FOYER_CLAUDE_TOKEN}"
+```
+
+For Codex, export its token as `FOYER_CODEX_TOKEN` in the environment where Codex runs, then register the gateway:
+
+```bash
+codex mcp add mcp-foyer --url http://127.0.0.1:7788/mcp --bearer-token-env-var FOYER_CODEX_TOKEN
+```
+
+Agents share access to the upstream tools enabled on this gateway. To revoke one Agent's access, remove its entry and restart the gateway. Adding a token or rotating credentials also takes effect on restart. Use an HTTPS reverse proxy for remote connections. The network allowlist still applies.
+
+With Docker Compose, bind-mount the file read-only, for example `./data/access.json:/run/secrets/foyer-access.json:ro`, and set `MCP_FOYER_AUTH_FILE` to `/run/secrets/foyer-access.json` in the service's `environment`. Allow the container user (UID 10001) to read the file. Recreate the container to apply the settings to the console, management CLI, and health check.
 
 ## How it works
 

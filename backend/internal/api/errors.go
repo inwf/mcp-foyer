@@ -33,6 +33,8 @@ const (
 	// as creating a server under a name already taken.
 	CodeConflict Code = "conflict"
 
+	CodeUnauthorized Code = "unauthorized"
+
 	// CodeForbidden is a caller not permitted to reach this listener.
 	CodeForbidden Code = "forbidden"
 
@@ -65,6 +67,8 @@ func statusOf(code Code) int {
 		return http.StatusNotFound
 	case CodeConflict:
 		return http.StatusConflict
+	case CodeUnauthorized:
+		return http.StatusUnauthorized
 	case CodeForbidden:
 		return http.StatusForbidden
 	case CodeTooManyRequests:

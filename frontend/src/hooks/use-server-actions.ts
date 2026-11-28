@@ -45,6 +45,18 @@ export function useServerActions() {
     onError: report,
   });
 
+  const login = useMutation({
+    mutationFn: endpoints.startServerLogin,
+    onSuccess: ({ url }) => window.location.assign(url),
+    onError: report,
+  });
+
+  const forgetAuthorization = useMutation({
+    mutationFn: endpoints.forgetServerAuthorization,
+    onSuccess: refresh,
+    onError: report,
+  });
+
   const remove = useMutation({
     mutationFn: (name: string) => endpoints.deleteServer(name),
     onSuccess: refresh,
@@ -63,5 +75,5 @@ export function useServerActions() {
     onSuccess: refresh,
   });
 
-  return { connect, disconnect, remove, create, update };
+  return { connect, disconnect, login, forgetAuthorization, remove, create, update };
 }

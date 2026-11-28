@@ -126,9 +126,9 @@ func diffTrees(prefix string, before, after map[string]any, changes *[]Change) {
 		// A whole section appearing or disappearing is reported as a
 		// change on each of its fields, which reads better in a log than
 		// one opaque entry for the section.
-		case oldIsMap && !newOK:
+		case oldIsMap && !newOK && len(oldMap) > 0:
 			diffTrees(path, oldMap, map[string]any{}, changes)
-		case newIsMap && !oldOK:
+		case newIsMap && !oldOK && len(newMap) > 0:
 			diffTrees(path, map[string]any{}, newMap, changes)
 
 		default:

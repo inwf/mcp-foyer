@@ -89,6 +89,12 @@ export const endpoints = {
   disconnectServer: (name: string) =>
     api.post<ServerStatus>(`${BASE}/servers/${encodeURIComponent(name)}/disconnect`),
 
+  startServerLogin: (name: string) =>
+    api.post<{ url: string }>(`${BASE}/servers/${encodeURIComponent(name)}/oauth/login`),
+
+  forgetServerAuthorization: (name: string) =>
+    api.delete<void>(`${BASE}/servers/${encodeURIComponent(name)}/oauth`),
+
   serverTools: (name: string) =>
     api
       .get<{ tools: Tool[] }>(`${BASE}/servers/${encodeURIComponent(name)}/tools`)

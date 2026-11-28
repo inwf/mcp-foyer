@@ -93,6 +93,10 @@ func restoreServerSecrets(incoming, existing config.MCPServer) config.MCPServer 
 	restoreSecretValues(out.Headers, existing.Headers)
 	out.URL = restoreURLCredentials(out.URL, existing.URL)
 	out.Proxy = restoreURLCredentials(out.Proxy, existing.Proxy)
+	if out.OAuth != nil && existing.OAuth != nil && out.OAuth.ClientSecret == config.RedactedValue &&
+		out.OAuth.ClientID == existing.OAuth.ClientID && out.OAuth.Issuer == existing.OAuth.Issuer {
+		out.OAuth.ClientSecret = existing.OAuth.ClientSecret
+	}
 
 	return out
 }

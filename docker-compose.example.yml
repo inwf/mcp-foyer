@@ -50,10 +50,8 @@ services:
       TZ: ${TZ:-UTC}
 
     healthcheck:
-      # mcp-foyer's own endpoint, asked from inside the container so
-      # that it does not depend on the published port. wget is in busybox,
-      # so this needs nothing the image would not otherwise carry.
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:7788/api/health"]
+      # The CLI uses the same mounted credential file as the serving process.
+      test: ["CMD", "mcp-foyer", "status", "--health-only", "--address", "127.0.0.1:7788"]
       interval: 30s
       timeout: 5s
       # Generous, because a first start writes a configuration and dials
