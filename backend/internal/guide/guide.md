@@ -57,10 +57,9 @@ mcp-foyer 对外说的是 **streamable HTTP**。以 Claude Code 为例：
 claude mcp add --transport http mcp-foyer http://127.0.0.1:7788/mcp
 ```
 
-启用身份验证时，将环境变量 `MCP_FOYER_AUTH_FILE` 指向私有 JSON 文件。
-在 `adminPassword` 中填写管理员密码，在 `agents` 对象中为每个 Agent 分别设置随机令牌。
-控制台使用用户名 `admin` 登录，管理 CLI 从同一文件读取密码。Agent 的每个 MCP
-请求都需要携带自己的 `Authorization: Bearer <令牌>` 请求头。修改文件后重启网关生效。
+要验证连接 `/mcp` 的 Agent，将环境变量 `MCP_FOYER_AUTH_FILE` 指向私有 JSON 文件，
+在其中的 `agents` 对象中为每个 Agent 设置独立的随机令牌。Agent 的每个 MCP 请求
+都需要携带自己的 `Authorization: Bearer <令牌>` 请求头。修改文件后重启网关生效。
 
 其他客户端如果只认 JSON 配置，写成这样：
 

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"io"
 	"net/http"
 	"os"
@@ -9,17 +8,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gorilla/websocket"
+
 	"mcp-foyer/internal/access"
 )
 
-func TestEachAgentCanUseOnlyItsOwnMCPSessionAndOnlyTheAdministratorCanManageTheGateway(t *testing.T) {
+func TestAgentTokensProtectMCPSessionsAndTheManagementConsoleOpensWithoutCredentials(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "access.json")
-	if err := os.WriteFile(file, []byte(`{"adminPassword":"console-secret","agents":{"one":"first-token","two":"second-token"}}`), 0600); err != nil {
+	if err := os.WriteFile(file, []byte(`{"agents":{"one":"first-token","two":"second-token"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(access.FileEnv, file)
-	base, stop, done := running(t, nil)
-	defer func() { stop(); <-done }()
+	addr, stop := commandServing(t, "serve", "--data-dir", isolated(t), "--port", "0")
+	defer stop()
+	base := "http://" + addr
 
 	request := func(method, path, authorization, session, body, origin string, status int) http.Header {
 		t.Helper()
@@ -29,7 +31,9 @@ func TestEachAgentCanUseOnlyItsOwnMCPSessionAndOnlyTheAdministratorCanManageTheG
 		}
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", authorization)
+		if authorization != "" {
+			req.Header.Set("Authorization", authorization)
+		}
 		if session != "" {
 			req.Header.Set("Mcp-Session-Id", session)
 			req.Header.Set("MCP-Protocol-Version", "2025-11-25")
@@ -54,7 +58,6 @@ func TestEachAgentCanUseOnlyItsOwnMCPSessionAndOnlyTheAdministratorCanManageTheG
 	const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"client","version":"1"}}}`
 	const list = `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
 	const first, second = "Bearer first-token", "Bearer second-token"
-	admin := "Basic " + base64.StdEncoding.EncodeToString([]byte("admin:console-secret"))
 
 	for _, method := range []string{"POST", "GET", "DELETE"} {
 		headers := request(method, "/mcp", "", "", "", "", 401)
@@ -62,8 +65,8 @@ func TestEachAgentCanUseOnlyItsOwnMCPSessionAndOnlyTheAdministratorCanManageTheG
 			t.Fatal("missing bearer challenge for " + method)
 		}
 	}
-	request("POST", "/mcp", "Bearer console-secret", "", initialize, "", 401)
-	request("POST", "/mcp", admin, "", initialize, "", 401)
+	request("POST", "/mcp", "Bearer unknown", "", initialize, "", 401)
+	request("POST", "/mcp", "", "", initialize, "https://elsewhere.example", 401)
 	sid1 := request("POST", "/mcp", first, "", initialize, "", 200).Get("Mcp-Session-Id")
 	sid2 := request("POST", "/mcp", second, "", initialize, "", 200).Get("Mcp-Session-Id")
 	if sid1 == "" || sid2 == "" || sid1 == sid2 {
@@ -78,16 +81,34 @@ func TestEachAgentCanUseOnlyItsOwnMCPSessionAndOnlyTheAdministratorCanManageTheG
 	request("DELETE", "/mcp", first, sid1, "", "", 204)
 	request("DELETE", "/mcp", second, sid2, "", "", 204)
 
-	for _, path := range []string{"/", "/api/config/export?secrets=true", "/api/gateway/sessions", "/ws"} {
-		headers := request("GET", path, first, "", "", "", 401)
-		if !strings.HasPrefix(headers.Get("WWW-Authenticate"), "Basic ") {
-			t.Fatal("missing administrator challenge for " + path)
+	for _, path := range []string{"/api/health", "/api/config/export?secrets=true", "/api/gateway/sessions"} {
+		request("GET", path, "", "", "", "", 200)
+	}
+	if webUI() != nil {
+		for _, path := range []string{"/", "/servers"} {
+			headers := request("GET", path, "", "", "", "", 200)
+			if !strings.HasPrefix(headers.Get("Content-Type"), "text/html") {
+				t.Fatal("expected the management website at " + path)
+			}
 		}
 	}
-	request("POST", "/api/gateway/tools/list_servers/call", first, "", "{}", "", 401)
-	request("POST", "/api/gateway/tools/list_servers/call", admin, "", "{}", "https://elsewhere.example", 403)
-	request("GET", "/api/health", admin, "", "", "", 200)
-	if code, output, stderr := execute(t, "status", "--health-only", "--address", hostPort(t, base)); code != 0 || strings.TrimSpace(output) != "ok" {
-		t.Fatalf("authenticated health check returned %d, %q: %s", code, output, stderr)
+	request("POST", "/api/gateway/tools/list_servers/call", "", "", "{}", base, 200)
+	request("POST", "/api/gateway/tools/list_servers/call", "", "", "{}", "https://elsewhere.example", 403)
+	ws := "ws://" + addr + "/ws"
+	conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), ws, http.Header{"Origin": {base}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	_, resp, err := websocket.DefaultDialer.DialContext(t.Context(), ws, http.Header{"Origin": {"https://elsewhere.example"}})
+	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin WebSocket returned %v, %v", resp, err)
+	}
+	resp.Body.Close()
+
+	// The CLI can live on a different machine from the Agent credential file.
+	t.Setenv(access.FileEnv, filepath.Join(t.TempDir(), "unavailable.json"))
+	if code, output, stderr := execute(t, "status", "--health-only", "--address", addr); code != 0 || strings.TrimSpace(output) != "ok" {
+		t.Fatalf("health check returned %d, %q: %s", code, output, stderr)
 	}
 }

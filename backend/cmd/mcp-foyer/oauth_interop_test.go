@@ -42,9 +42,9 @@ func TestTwoAgentsShareOneUpstreamLoginAcrossTokenRotationAndGatewayRestart(t *t
 	for _, registration := range []string{"dynamic", "preregistered", "tool-triggered", "proactive"} {
 		t.Run(registration, func(t *testing.T) {
 			dir := isolated(t)
-			admin, agents := rand.Text(), []string{rand.Text(), rand.Text()}
+			agents := []string{rand.Text(), rand.Text()}
 			credentials := filepath.Join(dir, "access.json")
-			body, err := json.Marshal(map[string]any{"adminPassword": admin, "agents": map[string]string{"editor": agents[0], "terminal": agents[1]}})
+			body, err := json.Marshal(map[string]map[string]string{"agents": {"editor": agents[0], "terminal": agents[1]}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -83,17 +83,17 @@ func TestTwoAgentsShareOneUpstreamLoginAcrossTokenRotationAndGatewayRestart(t *t
 			if err != nil {
 				t.Fatal(err)
 			}
-			sendAdminRequest(t, http.DefaultClient, http.MethodPost, base, "/api/servers", admin, string(entry), http.StatusCreated).Body.Close()
+			sendManagementRequest(t, http.DefaultClient, http.MethodPost, base, "/api/servers", string(entry), http.StatusCreated).Body.Close()
 			if toolsOnly {
-				waitForAuthorizedServer(t, base, admin)
+				waitForState(t, hostPort(t, base), "notes", "connected")
 			}
 			if registration == "tool-triggered" {
 				echoThroughAgent(t, base, agents[0], "editor", false)
 			}
 			if registration == "dynamic" {
-				cancelBrowserSignIn(t, base, admin)
+				cancelBrowserSignIn(t, base)
 			}
-			clientID := authorizeInBrowser(t, base, issuer, admin)
+			clientID := authorizeInBrowser(t, base, issuer)
 			echoThroughAgent(t, base, agents[0], "editor", true)
 			first := latest.Load()
 			echoThroughAgent(t, base, agents[1], "terminal", true)
@@ -102,7 +102,7 @@ func TestTwoAgentsShareOneUpstreamLoginAcrossTokenRotationAndGatewayRestart(t *t
 			}
 			if registration == "tool-triggered" {
 				callThroughAgent(t, base, agents[1], "terminal", "notes_sleep", map[string]int{"seconds": 0}, "slept", false)
-				if authorizeInBrowser(t, base, issuer, admin) != clientID {
+				if authorizeInBrowser(t, base, issuer) != clientID {
 					t.Fatal("requesting additional scopes registered a new OAuth client")
 				}
 				callThroughAgent(t, base, agents[1], "terminal", "notes_sleep", map[string]int{"seconds": 0}, "slept", true)
@@ -119,14 +119,14 @@ func TestTwoAgentsShareOneUpstreamLoginAcrossTokenRotationAndGatewayRestart(t *t
 				}
 				stop()
 				base, _ = launch()
-				waitForAuthorizedServer(t, base, admin)
+				waitForState(t, hostPort(t, base), "notes", "connected")
 				time.Sleep(5 * time.Second)
 				echoThroughAgent(t, base, agents[1], "terminal", true)
 				if latest.Load() == rotated {
 					t.Fatal("the restarted gateway did not refresh the account again")
 				}
 			}
-			sendAdminRequest(t, http.DefaultClient, http.MethodDelete, base, "/api/servers/notes/oauth", admin, "", http.StatusNoContent).Body.Close()
+			sendManagementRequest(t, http.DefaultClient, http.MethodDelete, base, "/api/servers/notes/oauth", "", http.StatusNoContent).Body.Close()
 			echoThroughAgent(t, base, agents[0], "editor", false)
 		})
 	}
@@ -245,15 +245,18 @@ func protectEchoServer(mux *http.ServeMux, issuer, resource string, issuers []st
 	return latest
 }
 
-func sendAdminRequest(t *testing.T, client *http.Client, method, base, path, password, body string, want int) *http.Response {
+func sendManagementRequest(t *testing.T, client *http.Client, method, base, path, body string, want int) *http.Response {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.SetBasicAuth(access.AdminUser, password)
-	req.Header.Set("Origin", base)
-	req.Header.Set("Content-Type", "application/json")
+	if method != http.MethodGet {
+		req.Header.Set("Origin", base)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	local := *client
 	local.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := local.Do(req)
@@ -268,28 +271,9 @@ func sendAdminRequest(t *testing.T, client *http.Client, method, base, path, pas
 	return resp
 }
 
-func waitForAuthorizedServer(t *testing.T, base, admin string) {
+func startBrowserSignIn(t *testing.T, client *http.Client, base string) string {
 	t.Helper()
-	var server serverRow
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		resp := sendAdminRequest(t, http.DefaultClient, http.MethodGet, base, "/api/servers/notes", admin, "", http.StatusOK)
-		err := json.NewDecoder(resp.Body).Decode(&server)
-		resp.Body.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if server.Status.State == "connected" {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("upstream status after restarting: %s (%s)", server.Status.State, server.Status.Error)
-}
-
-func startBrowserSignIn(t *testing.T, client *http.Client, base, admin string) string {
-	t.Helper()
-	start := sendAdminRequest(t, client, http.MethodPost, base, "/api/servers/notes/oauth/login", admin, "", http.StatusOK)
+	start := sendManagementRequest(t, client, http.MethodPost, base, "/api/servers/notes/oauth/login", "", http.StatusOK)
 	defer start.Body.Close()
 	var link struct{ URL string }
 	if err := json.NewDecoder(start.Body).Decode(&link); err != nil {
@@ -298,7 +282,7 @@ func startBrowserSignIn(t *testing.T, client *http.Client, base, admin string) s
 	return link.URL
 }
 
-func cancelBrowserSignIn(t *testing.T, base, admin string) {
+func cancelBrowserSignIn(t *testing.T, base string) {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
 	if err != nil {
@@ -307,7 +291,7 @@ func cancelBrowserSignIn(t *testing.T, base, admin string) {
 	browser := &http.Client{Jar: jar, Timeout: 15 * time.Second}
 	cancelURL := func() string {
 		t.Helper()
-		consent, err := url.Parse(startBrowserSignIn(t, browser, base, admin))
+		consent, err := url.Parse(startBrowserSignIn(t, browser, base))
 		if err != nil || consent.Query().Get("state") == "" {
 			t.Fatal("the sign-in URL needs OAuth state")
 		}
@@ -315,16 +299,16 @@ func cancelBrowserSignIn(t *testing.T, base, admin string) {
 		return "/api/oauth/callback?" + query.Encode()
 	}
 	old, current := cancelURL(), cancelURL()
-	sendAdminRequest(t, browser, http.MethodGet, base, old, admin, "", http.StatusBadRequest).Body.Close()
-	response := sendAdminRequest(t, browser, http.MethodGet, base, current, admin, "", http.StatusSeeOther)
+	sendManagementRequest(t, browser, http.MethodGet, base, old, "", http.StatusBadRequest).Body.Close()
+	response := sendManagementRequest(t, browser, http.MethodGet, base, current, "", http.StatusSeeOther)
 	response.Body.Close()
 	if response.Header.Get("Location") != "/servers/notes/overview?oauth=denied" {
 		t.Fatal("the canceled sign-in did not return to the server details")
 	}
-	sendAdminRequest(t, browser, http.MethodGet, base, current, admin, "", http.StatusBadRequest).Body.Close()
+	sendManagementRequest(t, browser, http.MethodGet, base, current, "", http.StatusBadRequest).Body.Close()
 }
 
-func authorizeInBrowser(t *testing.T, base, issuer, admin string) string {
+func authorizeInBrowser(t *testing.T, base, issuer string) string {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
 	if err != nil {
@@ -337,7 +321,7 @@ func authorizeInBrowser(t *testing.T, base, issuer, admin string) string {
 		}
 		return nil
 	}}
-	authorizationURL, err := url.Parse(startBrowserSignIn(t, browser, base, admin))
+	authorizationURL, err := url.Parse(startBrowserSignIn(t, browser, base))
 	if err != nil || authorizationURL.Query().Get("client_id") == "" {
 		t.Fatal("the authorization URL has no client ID")
 	}
@@ -374,12 +358,12 @@ func authorizeInBrowser(t *testing.T, base, issuer, admin string) string {
 		t.Fatalf("upstream sign-in prompts: %v", prompts)
 	}
 	path := callback.RequestURI()
-	sendAdminRequest(t, http.DefaultClient, http.MethodGet, base, path, admin, "", http.StatusBadRequest).Body.Close()
+	sendManagementRequest(t, http.DefaultClient, http.MethodGet, base, path, "", http.StatusBadRequest).Body.Close()
 	originalCookies := jar.Cookies(callback)
-	sendAdminRequest(t, browser, http.MethodGet, base, path, admin, "", http.StatusSeeOther).Body.Close()
+	sendManagementRequest(t, browser, http.MethodGet, base, path, "", http.StatusSeeOther).Body.Close()
 	// Replay the exact original cookies as well as the original response.
 	jar.SetCookies(callback, originalCookies)
-	sendAdminRequest(t, browser, http.MethodGet, base, path, admin, "", http.StatusBadRequest).Body.Close()
+	sendManagementRequest(t, browser, http.MethodGet, base, path, "", http.StatusBadRequest).Body.Close()
 	return authorizationURL.Query().Get("client_id")
 }
 

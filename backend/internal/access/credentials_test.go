@@ -12,12 +12,13 @@ func TestAnExplicitButUnusableCredentialFileCannotStartAnOpenGateway(t *testing.
 	for _, document := range []string{
 		"",
 		`null`,
-		`{"adminPassword":"secret","agents":{}} {}`,
-		`{"adminPassword":"","agents":{"one":"secret"}}`,
-		`{"adminPassword":"secret","agent":{}}`,
-		`{"adminPassword":"secret","agents":{"one":"secret"}}`,
-		`{"adminPassword":"secret","agents":{"one":"token","two":"token"}}`,
-		`{"adminPassword":"secret","agents":{"one":"two words"}}`,
+		`{}`,
+		`{"agents":{}} {}`,
+		`{"agent":{}}`,
+		`{"agents":{},"unknown":"secret"}`,
+		`{"agents":null}`,
+		`{"agents":{"one":"token","two":"token"}}`,
+		`{"agents":{"one":"two words"}}`,
 	} {
 		path := filepath.Join(t.TempDir(), "access.json")
 		if err := os.WriteFile(path, []byte(document), 0600); err != nil {
@@ -31,5 +32,28 @@ func TestAnExplicitButUnusableCredentialFileCannotStartAnOpenGateway(t *testing.
 	t.Setenv(access.FileEnv, "")
 	if _, err := access.Load(); err == nil {
 		t.Error("an empty credential path disabled authentication")
+	}
+}
+
+func TestAgentTokensWorkInNewAndExistingCredentialFiles(t *testing.T) {
+	for _, document := range []string{
+		`{"agents":{"editor":"editor-token"}}`,
+		`{"adminPassword":"obsolete","agents":{"editor":"editor-token"}}`,
+	} {
+		path := filepath.Join(t.TempDir(), "access.json")
+		if err := os.WriteFile(path, []byte(document), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(access.FileEnv, path)
+		credentials, err := access.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name, valid := credentials.Agent("editor-token"); !valid || name != "editor" {
+			t.Error("the configured editor token was not recognized")
+		}
+		if _, valid := credentials.Agent("obsolete"); valid {
+			t.Error("an unregistered Agent token was accepted")
+		}
 	}
 }

@@ -145,11 +145,10 @@ Then ask your model to find a tool for a task, such as listing files in the dire
 
 ### Authenticate each Agent
 
-The default deployment restricts clients through `security.allowedNetworks`. To enable authentication, create a private JSON file such as `data/access.json`. Generate each value separately with `openssl rand -hex 32` and set the file's permissions to `0600`.
+The console opens directly from networks permitted by `security.allowedNetworks`. To authenticate Agents at `/mcp`, create a private JSON file such as `data/access.json`. Generate each Agent's token separately with `openssl rand -hex 32` and set the file's permissions to `0600`.
 
 ```json
 {
-  "adminPassword": "<random administrator password>",
   "agents": {
     "claude": "<random Claude Code token>",
     "codex": "<random Codex token>"
@@ -162,7 +161,7 @@ export MCP_FOYER_AUTH_FILE="$PWD/data/access.json"
 mcp-foyer serve
 ```
 
-Open the console and sign in as `admin` with the administrator password. Management CLI commands read credentials from the same file. Each Agent connects to the same `/mcp` URL and sends its own `Authorization: Bearer <token>` header with every HTTP request. For Claude Code, store its token in `FOYER_CLAUDE_TOKEN` and run
+Each Agent connects to the same `/mcp` URL and sends its own `Authorization: Bearer <token>` header with every HTTP request. For Claude Code, store its token in `FOYER_CLAUDE_TOKEN` and run
 
 ```bash
 claude mcp add --transport http mcp-foyer http://127.0.0.1:7788/mcp \
@@ -177,7 +176,7 @@ codex mcp add mcp-foyer --url http://127.0.0.1:7788/mcp --bearer-token-env-var F
 
 Agents share access to the upstream tools enabled on this gateway. To revoke one Agent's access, remove its entry and restart the gateway. Adding a token or rotating credentials also takes effect on restart. Use an HTTPS reverse proxy for remote connections. The network allowlist still applies.
 
-With Docker Compose, bind-mount the file read-only, for example `./data/access.json:/run/secrets/foyer-access.json:ro`, and set `MCP_FOYER_AUTH_FILE` to `/run/secrets/foyer-access.json` in the service's `environment`. Allow the container user (UID 10001) to read the file. Recreate the container to apply the settings to the console, management CLI, and health check.
+With Docker Compose, bind-mount the file read-only, for example `./data/access.json:/run/secrets/foyer-access.json:ro`, and set `MCP_FOYER_AUTH_FILE` to `/run/secrets/foyer-access.json` in the service's `environment`. Allow the container user (UID 10001) to read the file. Recreate the container to enable Agent authentication at the MCP endpoint.
 
 ## How it works
 

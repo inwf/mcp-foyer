@@ -50,7 +50,7 @@ type Options struct {
 	// Security carries the allowlist and the concurrency limits.
 	Security config.Security
 
-	// Credentials protects the management surface and identifies MCP clients.
+	// Credentials identifies Agents connecting to the MCP endpoint.
 	Credentials *access.Credentials
 
 	// MCP serves the aggregated MCP endpoint. It is supplied as a plain
@@ -210,9 +210,6 @@ func (a *API) buildEngine(list *allowlist) *gin.Engine {
 		recoveryMiddleware(a.log),
 		allowlistMiddleware(list, a.log),
 	)
-	if a.opts.Credentials != nil {
-		engine.Use(requireAdministrator(a.opts.Credentials))
-	}
 
 	a.mountMCP(engine)
 
@@ -224,7 +221,7 @@ func (a *API) buildEngine(list *allowlist) *gin.Engine {
 	// The concurrency limit applies to the management API only; see
 	// concurrencyMiddleware for why streams are excluded.
 	api := engine.Group(APIPrefix)
-	api.Use(concurrencyMiddleware(a.opts.Security.MaxConcurrentRequests, a.log))
+	api.Use(managementOriginMiddleware(), concurrencyMiddleware(a.opts.Security.MaxConcurrentRequests, a.log))
 	a.registerRoutes(api)
 
 	return engine

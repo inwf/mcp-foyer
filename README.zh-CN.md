@@ -145,11 +145,10 @@ claude mcp add --transport http mcp-foyer http://127.0.0.1:7788/mcp
 
 ### 为每个 Agent 设置访问令牌
 
-默认部署通过 `security.allowedNetworks` 限制来源。启用身份验证时，创建一份私有 JSON 文件，例如 `data/access.json`。使用 `openssl rand -hex 32` 为以下每个值分别生成随机凭据，并将文件权限设为 `0600`。
+控制台可以从 `security.allowedNetworks` 允许的网络直接打开。要验证访问 `/mcp` 的 Agent，创建一份私有 JSON 文件，例如 `data/access.json`。使用 `openssl rand -hex 32` 为每个 Agent 分别生成令牌，并将文件权限设为 `0600`。
 
 ```json
 {
-  "adminPassword": "<管理员的随机密码>",
   "agents": {
     "claude": "<Claude Code 的随机令牌>",
     "codex": "<Codex 的随机令牌>"
@@ -162,7 +161,7 @@ export MCP_FOYER_AUTH_FILE="$PWD/data/access.json"
 mcp-foyer serve
 ```
 
-打开控制台，以用户名 `admin` 和文件中的管理员密码登录。管理 CLI 从同一环境变量读取凭据。各 Agent 连接同一个 `/mcp` 地址，并在每个 HTTP 请求中发送各自的 `Authorization: Bearer <令牌>`。例如，先将 Claude Code 的令牌存入环境变量 `FOYER_CLAUDE_TOKEN`，再执行：
+各 Agent 连接同一个 `/mcp` 地址，并在每个 HTTP 请求中发送各自的 `Authorization: Bearer <令牌>`。将 Claude Code 的令牌存入环境变量 `FOYER_CLAUDE_TOKEN` 后执行以下命令。
 
 ```bash
 claude mcp add --transport http mcp-foyer http://127.0.0.1:7788/mcp \
@@ -175,9 +174,9 @@ claude mcp add --transport http mcp-foyer http://127.0.0.1:7788/mcp \
 codex mcp add mcp-foyer --url http://127.0.0.1:7788/mcp --bearer-token-env-var FOYER_CODEX_TOKEN
 ```
 
-同一个网关上的 Agent 可以调用管理员启用的上游工具。要撤销某个 Agent 的访问权限，删除其令牌条目并重启网关。更换管理员密码或添加令牌也在重启后生效。远程访问应通过 HTTPS 反向代理。网络白名单仍然适用。
+同一个网关上的 Agent 可以调用已启用的上游工具。要撤销某个 Agent 的访问权限，删除其令牌条目并重启网关。添加或更换令牌也在重启后生效。远程连接 MCP 端点时使用 HTTPS。
 
-使用 Docker Compose 时，将凭据文件只读挂载到容器中，例如 `./data/access.json:/run/secrets/foyer-access.json:ro`，并在服务的 `environment` 中将 `MCP_FOYER_AUTH_FILE` 设置为 `/run/secrets/foyer-access.json`。容器用户 UID 10001 需要读取该文件的权限。重新创建容器后，控制台、管理 CLI 和健康检查都会使用这些凭据。
+使用 Docker Compose 时，将凭据文件只读挂载到容器中，例如 `./data/access.json:/run/secrets/foyer-access.json:ro`，并在服务的 `environment` 中将 `MCP_FOYER_AUTH_FILE` 设置为 `/run/secrets/foyer-access.json`。容器用户 UID 10001 需要读取该文件的权限。重新创建容器后，MCP 端点将验证 Agent 令牌。
 
 ## 工作方式
 
