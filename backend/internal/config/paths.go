@@ -58,6 +58,8 @@ func (p Paths) LogFile() string { return filepath.Join(p.LogDir(), "mcp-foyer.lo
 // UsageFile holds the tool usage counts.
 func (p Paths) UsageFile() string { return filepath.Join(p.root, "usage.json") }
 
+func (p Paths) OAuthDir() string { return filepath.Join(p.root, "oauth") }
+
 // EmbeddingIndexFile holds the semantic search index: a readable header
 // followed by the vectors. It is written by the embedding package, which
 // documents the layout.
@@ -82,6 +84,7 @@ func (p Paths) All() map[string]string {
 		"logs":       p.LogDir(),
 		"log":        p.LogFile(),
 		"usage":      p.UsageFile(),
+		"oauth":      p.OAuthDir(),
 		"embeddings": p.EmbeddingIndexFile(),
 	}
 }

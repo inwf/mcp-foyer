@@ -18,9 +18,11 @@ import (
 // ServerView is one server as the API reports it: what it is configured
 // to be, and what it is currently doing.
 type ServerView struct {
-	Name   string          `json:"name"`
-	Config wireServer      `json:"config"`
-	Status upstream.Status `json:"status"`
+	Name        string                `json:"name"`
+	Config      wireServer            `json:"config"`
+	Status      upstream.Status       `json:"status"`
+	Authorized  bool                  `json:"authorized,omitempty"`
+	TokenExpiry *upstream.TokenExpiry `json:"tokenExpiry,omitempty"`
 
 	// Exposed counts the tools this server actually contributes to the
 	// gateway's tools/list.
@@ -47,16 +49,9 @@ type ServerView struct {
 func (a *API) handleListServers(c *gin.Context) {
 	cfg := a.opts.Configs.Get()
 
-	statuses := map[string]upstream.Status{}
-	if a.opts.Upstreams != nil {
-		for _, status := range a.opts.Upstreams.Statuses() {
-			statuses[status.Name] = status
-		}
-	}
-
 	views := make([]ServerView, 0, len(cfg.MCPServers))
 	for name, server := range cfg.MCPServers {
-		views = append(views, a.viewOf(name, server, statuses))
+		views = append(views, a.viewOf(name, server))
 	}
 	// A stable order keeps the UI's list from reshuffling on every poll.
 	sort.Slice(views, func(i, j int) bool { return views[i].Name < views[j].Name })
@@ -64,42 +59,29 @@ func (a *API) handleListServers(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"servers": views})
 }
 
-func (a *API) viewOf(name string, server config.MCPServer, statuses map[string]upstream.Status) ServerView {
-	status, known := statuses[name]
-	if !known {
-		// A server that has been configured but not yet taken up by the
-		// connection manager still has a truthful state to report.
-		status = upstream.Status{Name: name, State: upstream.StateDisconnected}
+func (a *API) viewOf(name string, server config.MCPServer) ServerView {
+	view := ServerView{
+		Name:   name,
+		Config: wireServer{server.Redact()},
+		Status: upstream.Status{Name: name, State: upstream.StateDisconnected},
 	}
-	return ServerView{
-		Name:     name,
-		Config:   wireServer{server.Redact()},
-		Status:   status,
-		Exposed:  a.exposedCount(name, server),
-		Disabled: a.disabledCount(name, server),
-	}
-}
-
-// exposedCount counts the tools a server contributes to the gateway.
-func (a *API) exposedCount(name string, server config.MCPServer) int {
 	if a.opts.Upstreams == nil {
-		return 0
+		return view
 	}
-	return len(gateway.FilterTools(a.opts.Upstreams.Tools()[name], server.ExposedTools))
-}
-
-// disabledCount counts the tools a server offers that are switched off.
-func (a *API) disabledCount(name string, server config.MCPServer) int {
-	if a.opts.Upstreams == nil {
-		return 0
+	conn, ok := a.opts.Upstreams.Get(name)
+	if !ok {
+		return view
 	}
-	count := 0
-	for _, tool := range a.opts.Upstreams.Tools()[name] {
+	view.Status = conn.Status()
+	view.Authorized, view.TokenExpiry = conn.AuthorizationStatus()
+	tools := conn.Tools()
+	view.Exposed = len(gateway.FilterTools(tools, server.ExposedTools))
+	for _, tool := range tools {
 		if tool != nil && slices.Contains(server.DisabledTools, tool.Name) {
-			count++
+			view.Disabled++
 		}
 	}
-	return count
+	return view
 }
 
 func (a *API) handleGetServer(c *gin.Context) {
@@ -108,13 +90,7 @@ func (a *API) handleGetServer(c *gin.Context) {
 		return
 	}
 
-	statuses := map[string]upstream.Status{}
-	if a.opts.Upstreams != nil {
-		for _, status := range a.opts.Upstreams.Statuses() {
-			statuses[status.Name] = status
-		}
-	}
-	c.JSON(http.StatusOK, a.viewOf(name, server, statuses))
+	c.JSON(http.StatusOK, a.viewOf(name, server))
 }
 
 func (a *API) handleCreateServer(c *gin.Context) {
@@ -158,21 +134,11 @@ func (a *API) handleCreateServer(c *gin.Context) {
 	a.log.Info("a server was added", "requestId", RequestID(c), "server", body.Name)
 	a.applyConfig(c)
 
-	c.JSON(http.StatusCreated, ServerView{
-		Name:     body.Name,
-		Config:   wireServer{body.Server.Redact()},
-		Status:   upstream.Status{Name: body.Name, State: upstream.StateDisconnected},
-		Exposed:  a.exposedCount(body.Name, body.Server.MCPServer),
-		Disabled: a.disabledCount(body.Name, body.Server.MCPServer),
-	})
+	c.JSON(http.StatusCreated, a.viewOf(body.Name, body.Server.MCPServer))
 }
 
 func (a *API) handleUpdateServer(c *gin.Context) {
-	name, existing, ok := a.requireServer(c)
-	if !ok {
-		return
-	}
-
+	name := c.Param("name")
 	var body struct {
 		Server wireServer `json:"server"`
 	}
@@ -181,11 +147,23 @@ func (a *API) handleUpdateServer(c *gin.Context) {
 		return
 	}
 
-	updated := restoreServerSecrets(body.Server.MCPServer, existing)
+	var updated config.MCPServer
 	if _, err := a.opts.Configs.Update(func(current *config.Config) error {
+		existing, ok := current.MCPServers[name]
+		if !ok {
+			return NotFound(fmt.Sprintf("no server named %q is configured", name))
+		}
+		// A masked edit must preserve a secret rotated by another request
+		// while this request's body was arriving.
+		updated = restoreServerSecrets(body.Server.MCPServer, existing)
 		current.MCPServers[name] = updated
-		return current.Validate()
+		return nil
 	}); err != nil {
+		var missing *Error
+		if errors.As(err, &missing) {
+			fail(c, missing)
+			return
+		}
 		fail(c, FromValidation("the server is not valid", err))
 		return
 	}
@@ -197,13 +175,7 @@ func (a *API) handleUpdateServer(c *gin.Context) {
 	// state is the empty string would show as an unrecognised state in
 	// the UI, when what is true is that the server is still in whatever
 	// state it was before the edit.
-	c.JSON(http.StatusOK, ServerView{
-		Name:     name,
-		Config:   wireServer{updated.Redact()},
-		Status:   a.statusOfServer(name),
-		Exposed:  a.exposedCount(name, updated),
-		Disabled: a.disabledCount(name, updated),
-	})
+	c.JSON(http.StatusOK, a.viewOf(name, updated))
 }
 
 func (a *API) handleDeleteServer(c *gin.Context) {
@@ -307,7 +279,7 @@ func (a *API) requireConnection(c *gin.Context) (*upstream.Conn, bool) {
 	}
 
 	conn, running := a.opts.Upstreams.Get(name)
-	if !running || !conn.Status().Connected() {
+	if !running || !conn.Status().Available() {
 		fail(c, Unavailable(fmt.Sprintf(
 			"%q is not connected; connect it before listing or calling what it offers", name)))
 		return nil, false

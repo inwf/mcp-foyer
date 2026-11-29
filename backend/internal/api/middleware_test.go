@@ -23,6 +23,27 @@ func serveMCP(t *testing.T, handler http.Handler) *harness {
 	return start(t, func(o *api.Options) { o.MCP = handler })
 }
 
+func TestBrowserManagementWritesRequireTheSameOriginWithAgentAuthenticationDisabled(t *testing.T) {
+	h := start(t, nil)
+	for origin, want := range map[string]int{
+		h.URL: http.StatusNoContent, "https://elsewhere.example": http.StatusForbidden,
+	} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodDelete, h.URL+"/api/logs", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Origin", origin)
+		response, err := h.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != want {
+			t.Errorf("management write from %s returned HTTP %d, want %d", origin, response.StatusCode, want)
+		}
+	}
+}
+
 // ===== request id =====
 
 func TestEveryResponseCarriesARequestID(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"mcp-foyer/internal/access"
 	"mcp-foyer/internal/api"
 	"mcp-foyer/internal/config"
 	"mcp-foyer/internal/events"
@@ -132,6 +133,10 @@ func serve(ctx context.Context, opts serveOptions, stdout, stderr io.Writer) err
 	if err := opts.applyListen(&cfg); err != nil {
 		return err
 	}
+	credentials, err := access.Load()
+	if err != nil {
+		return err
+	}
 
 	store := logging.NewStore(logging.DefaultCapacity)
 	logOpts, err := logging.OptionsFrom(cfg.Logging, paths, store)
@@ -158,7 +163,7 @@ func serve(ctx context.Context, opts serveOptions, stdout, stderr io.Writer) err
 	bus := events.NewBus()
 	defer bus.Close()
 
-	ups := upstream.NewManager(version, log, bus)
+	ups := upstream.NewAuthorizedManager(version, log, bus, paths.OAuthDir())
 	ups.Apply(cfg)
 
 	configs, err := config.NewManager(cfgPath)
@@ -213,18 +218,19 @@ func serve(ctx context.Context, opts serveOptions, stdout, stderr io.Writer) err
 	sem.Start(ctx)
 
 	served, err := api.New(api.Options{
-		Version:   version,
-		Logger:    log.For(logging.ModuleAPI),
-		Security:  cfg.Security,
-		MCP:       g.Handler(),
-		Configs:   configs,
-		Upstreams: ups,
-		Gateway:   g,
-		Logs:      store,
-		Usage:     counts,
-		Bus:       bus,
-		Semantic:  sem,
-		WebUI:     opts.WebUI,
+		Credentials: credentials,
+		Version:     version,
+		Logger:      log.For(logging.ModuleAPI),
+		Security:    cfg.Security,
+		MCP:         g.Handler(),
+		Configs:     configs,
+		Upstreams:   ups,
+		Gateway:     g,
+		Logs:        store,
+		Usage:       counts,
+		Bus:         bus,
+		Semantic:    sem,
+		WebUI:       opts.WebUI,
 	})
 	if err != nil {
 		return err

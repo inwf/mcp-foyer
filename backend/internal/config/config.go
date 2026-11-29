@@ -287,6 +287,10 @@ type MCPServer struct {
 	// Timeout bounds a single request to this server.
 	Timeout time.Duration `yaml:"timeout"`
 
+	// IdleTimeout releases an unused session while retaining its catalog.
+	// Zero keeps the session open.
+	IdleTimeout time.Duration `yaml:"idleTimeout,omitempty"`
+
 	// Command, Args and Env apply to the stdio transport, which runs the
 	// server as a child process.
 	Command string            `yaml:"command,omitempty"`
@@ -320,6 +324,7 @@ type MCPServer struct {
 	URL     string            `yaml:"url,omitempty"`
 	Headers map[string]string `yaml:"headers,omitempty"`
 	Proxy   string            `yaml:"proxy,omitempty"`
+	OAuth   *OAuth            `yaml:"oauth,omitempty"`
 
 	// ExposedTools names the tools of this server that the gateway offers
 	// in its own tools/list. Nothing is offered unless it is named here,
@@ -339,4 +344,13 @@ type MCPServer struct {
 	// name may not appear in both lists — validation rejects it — and an
 	// absent list means the same as an empty one: nothing is disabled.
 	DisabledTools []string `yaml:"disabledTools,omitempty"`
+}
+
+// OAuth enables browser authorization for one upstream. An empty object
+// requests dynamic client registration during sign-in.
+type OAuth struct {
+	ClientID     string `yaml:"clientId,omitempty"`
+	ClientSecret string `yaml:"clientSecret,omitempty"`
+	Issuer       string `yaml:"issuer,omitempty"`
+	RedirectURI  string `yaml:"redirectUri,omitempty"`
 }

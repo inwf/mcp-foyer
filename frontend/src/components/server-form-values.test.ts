@@ -4,8 +4,8 @@ import type { MCPServer } from '@/api/types';
 
 const values: ServerFormValues = {
   name: 'files', transport: 'stdio', enabled: true, description: '',
-  timeout: '30s', command: 'node', args: [], env: {}, url: '',
-  headers: {}, proxy: '', exposedTools: [],
+  timeout: '30s', idleTimeout: '', command: 'node', args: [], env: {}, url: '',
+  headers: {}, proxy: '', exposedTools: [], oauthMode: 'none', oauth: {},
 };
 const original: MCPServer = {
   transport: 'stdio', enabled: true, timeout: '30s', command: 'node',
@@ -34,5 +34,21 @@ describe('server form configuration', () => {
   it('preserves the latest JSON configuration through the form', () => {
     expect(serverFrom(values, { ...original, disabledTools: ['read'] }).disabledTools).toEqual(['read']);
     expect(serverFrom(values, { transport: 'stdio', enabled: true, timeout: '30s' }).disabledTools).toBeUndefined();
+  });
+
+  it('removes registered credentials when choosing automatic registration or disabling OAuth', () => {
+    const registered = {
+      ...values, transport: 'streamable-http', url: 'https://example.com/mcp',
+      oauthMode: 'registered',
+      oauth: {
+        issuer: 'https://login.example.com', clientId: 'foyer', clientSecret: '[redacted]',
+        redirectUri: 'http://127.0.0.1:4567/callback',
+      },
+    } as const;
+    const server = serverFrom(registered);
+    expect(server.oauth).toEqual(registered.oauth);
+    expect(serverFrom({ ...registered, oauthMode: 'dynamic' }, server).oauth).toEqual({});
+    expect(serverFrom({ ...registered, oauthMode: 'none' }, server).oauth).toBeUndefined();
+    expect(serverFrom({ ...registered, transport: 'stdio' }, server).oauth).toBeUndefined();
   });
 });

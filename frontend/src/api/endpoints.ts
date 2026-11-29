@@ -19,6 +19,7 @@ import type {
   Resource,
   ResourceReadResult,
   ServerStatus,
+  ServerLogin,
   ServerView,
   SessionInfo,
   Tool,
@@ -88,6 +89,20 @@ export const endpoints = {
 
   disconnectServer: (name: string) =>
     api.post<ServerStatus>(`${BASE}/servers/${encodeURIComponent(name)}/disconnect`),
+
+  startServerLogin: (name: string) =>
+    api.post<ServerLogin>(`${BASE}/servers/${encodeURIComponent(name)}/oauth/login`),
+
+  completeServerLogin: (name: string, callbackUrl: string) =>
+    api.post<{ status: 'authorized' | 'denied' }>(
+      `${BASE}/servers/${encodeURIComponent(name)}/oauth/callback`, { callbackUrl },
+    ),
+
+  cancelServerLogin: (name: string, state: string) =>
+    api.post<void>(`${BASE}/servers/${encodeURIComponent(name)}/oauth/cancel`, { state }),
+
+  forgetServerAuthorization: (name: string) =>
+    api.delete<void>(`${BASE}/servers/${encodeURIComponent(name)}/oauth`),
 
   serverTools: (name: string) =>
     api

@@ -119,6 +119,10 @@ func (a *API) ApplyConfiguration() {
 }
 
 func (a *API) applyConfiguration(origin slog.Attr) {
+	// Read the current configuration in application order. A delayed edit
+	// must not reinstall credentials that a newer edit already replaced.
+	a.applyMu.Lock()
+	defer a.applyMu.Unlock()
 	if a.opts.Upstreams != nil {
 		cfg := a.opts.Configs.Get()
 		added, removed, changed := a.opts.Upstreams.Apply(cfg)

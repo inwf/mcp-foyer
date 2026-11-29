@@ -28,6 +28,9 @@ const (
 	// usable.
 	StateConnected State = "connected"
 
+	// StateSleeping retains the catalog and reconnects when a request needs it.
+	StateSleeping State = "sleeping"
+
 	// StateFailed means a connection attempt did not succeed, or a
 	// working connection dropped.
 	StateFailed State = "failed"
@@ -64,6 +67,7 @@ type Status struct {
 	// ServerName and ServerVersion come from the handshake and identify
 	// the far side, which is what tells you whether an upgrade landed.
 	ServerName      string `json:"serverName,omitempty"`
+	Description     string `json:"description,omitempty"`
 	ServerVersion   string `json:"serverVersion,omitempty"`
 	ProtocolVersion string `json:"protocolVersion,omitempty"`
 
@@ -78,6 +82,8 @@ type Status struct {
 
 // Connected reports whether the server is usable right now.
 func (s Status) Connected() bool { return s.State == StateConnected }
+
+func (s Status) Available() bool { return s.Connected() || s.State == StateSleeping }
 
 // ChangeKind identifies what changed about an upstream server.
 type ChangeKind string

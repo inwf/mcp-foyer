@@ -37,6 +37,10 @@ func (s MCPServer) Clone() MCPServer {
 	out.DisabledTools = slices.Clone(s.DisabledTools)
 	out.Env = maps.Clone(s.Env)
 	out.Headers = maps.Clone(s.Headers)
+	if s.OAuth != nil {
+		settings := *s.OAuth
+		out.OAuth = &settings
+	}
 
 	return out
 }

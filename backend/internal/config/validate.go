@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -323,6 +324,9 @@ func validateServer(v *validator, field string, s MCPServer) {
 	if s.URL != "" {
 		v.httpURL(field+".url", s.URL)
 	}
+	if s.OAuth != nil {
+		validateOAuth(v, field, s)
+	}
 
 	if s.Proxy != "" {
 		if spawns {
@@ -334,7 +338,69 @@ func validateServer(v *validator, field string, s MCPServer) {
 	}
 
 	v.positiveDuration(field+".timeout", s.Timeout)
+	v.nonNegativeDuration(field+".idleTimeout", s.IdleTimeout)
 	validateReadiness(v, field, s, spawns)
+}
+
+func validateOAuth(v *validator, field string, server MCPServer) {
+	settings := server.OAuth
+	if server.Transport != TransportStreamableHTTP {
+		v.add(field+".oauth", "requires the streamable-http transport")
+	}
+	for name := range server.Headers {
+		if strings.EqualFold(name, "Authorization") {
+			v.add(field+".headers", "Authorization conflicts with OAuth")
+		}
+	}
+	if err := ValidateOAuthURL(server.URL); err != nil {
+		v.add(field+".url", "%s", err)
+	}
+	if (settings.Issuer == "") != (settings.ClientID == "") {
+		v.add(field+".oauth", "pre-registered clients require both clientId and issuer")
+	}
+	if settings.Issuer != "" {
+		if u, err := parseOAuthURL(settings.Issuer); err != nil {
+			v.add(field+".oauth.issuer", "%s", err)
+		} else if u.RawQuery != "" || u.ForceQuery {
+			v.add(field+".oauth.issuer", "cannot contain a query")
+		}
+	}
+	if settings.RedirectURI != "" {
+		u, err := parseOAuthURL(settings.RedirectURI)
+		switch {
+		case settings.ClientID == "":
+			v.add(field+".oauth.redirectUri", "requires a pre-registered client")
+		case err != nil || u.Scheme != "http" || u.RawQuery != "" || u.ForceQuery:
+			v.add(field+".oauth.redirectUri", "must be an HTTP loopback callback URL without user information, query or fragment")
+		}
+	}
+	if settings.ClientSecret != "" && (settings.ClientID == "" || settings.ClientSecret == RedactedValue) {
+		v.add(field+".oauth.clientSecret", "requires credentials for the registered client")
+	}
+}
+
+// ValidateOAuthURL accepts secure endpoints and the HTTP loopback exception
+// for native clients and local MCP servers.
+func ValidateOAuthURL(raw string) error {
+	_, err := parseOAuthURL(raw)
+	return err
+}
+
+func parseOAuthURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || strings.Contains(raw, "#") {
+		return nil, fmt.Errorf("OAuth requires an absolute URL without user information or fragment")
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return nil, fmt.Errorf("OAuth URL port must be between 1 and 65535")
+		}
+	}
+	ip, _ := netip.ParseAddr(u.Hostname())
+	if u.Scheme != "https" && !(u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || (ip.IsLoopback() && ip.Zone() == ""))) {
+		return nil, fmt.Errorf("OAuth requires HTTPS or a loopback HTTP URL")
+	}
+	return u, nil
 }
 
 // validateToolLists rejects a tool that is both exposed and disabled.

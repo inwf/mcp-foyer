@@ -24,8 +24,12 @@ export type Transport = (typeof TRANSPORTS)[number];
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
-export const SERVER_STATES = ['disconnected', 'connecting', 'connected', 'failed'] as const;
+export const SERVER_STATES = ['disconnected', 'connecting', 'connected', 'sleeping', 'failed'] as const;
 export type ServerState = (typeof SERVER_STATES)[number];
+
+export function serverAvailable(state: ServerState): boolean {
+  return state === 'connected' || state === 'sleeping';
+}
 
 export type SessionMode = 'stateful' | 'stateless';
 
@@ -36,6 +40,7 @@ export interface MCPServer {
   enabled: boolean;
   description?: string;
   timeout: Duration;
+  idleTimeout?: Duration;
 
   /** For stdio, which runs the server as a child process. */
   command?: string;
@@ -46,7 +51,12 @@ export interface MCPServer {
   url?: string;
   headers?: Record<string, string>;
   proxy?: string;
-
+  oauth?: {
+    issuer?: string;
+    clientId?: string;
+    clientSecret?: string;
+    redirectUri?: string;
+  };
 
   /** Empty or absent exposes no tools. */
   exposedTools?: string[];
@@ -231,12 +241,24 @@ export interface ServerView {
   name: string;
   config: MCPServer;
   status: ServerStatus;
+  authorized?: boolean;
+  tokenExpiry?: {
+    accessExpiresAt?: string;
+    hasRefreshToken: boolean;
+    refreshExpiresAt?: string;
+  };
   /** How many of the server's tools the gateway actually offers in its
    *  `tools/list`. The gateway computes this: it needs the configured
    *  list and the tools the server currently has, and only it holds
    *  both. Normally well below `status.toolCount` — that is the design. */
   exposedCount: number;
   disabledCount?: number;
+}
+
+export interface ServerLogin {
+  url: string;
+  mode: 'paste' | 'redirect';
+  redirectUri: string;
 }
 
 // ===== tools and resources =====
@@ -426,6 +448,7 @@ export const ERROR_CODES = [
   'validation_failed',
   'not_found',
   'conflict',
+  'unauthorized',
   'forbidden',
   'too_many_requests',
   'unavailable',

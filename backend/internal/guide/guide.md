@@ -57,6 +57,10 @@ mcp-foyer 对外说的是 **streamable HTTP**。以 Claude Code 为例：
 claude mcp add --transport http mcp-foyer http://127.0.0.1:7788/mcp
 ```
 
+要验证连接 `/mcp` 的 Agent，将环境变量 `MCP_FOYER_AUTH_FILE` 指向私有 JSON 文件，
+在其中的 `agents` 对象中为每个 Agent 设置独立的随机令牌。Agent 的每个 MCP 请求
+都需要携带自己的 `Authorization: Bearer <令牌>` 请求头。修改文件后重启网关生效。
+
 其他客户端如果只认 JSON 配置，写成这样：
 
 ```json
@@ -99,6 +103,13 @@ Web 和 CLI 的调用同样会被拒绝。
 `mcp-foyer tools list --all` 会显示禁用记录，并标记 `disabled`。
 
 ## 添加上游服务器
+
+HTTP 上游需要登录时，在控制台选择 OAuth 自动注册，保存服务器后打开详情页，
+点击“登录并授权”。提供方要求预先注册应用时，选择“使用已有客户端”，
+填写授权服务器标识、客户端 ID 以及提供方要求的密钥，并在提供方登记表单显示的回调地址。
+通过公网或局域网 HTTP 地址访问控制台时，在新标签页完成上游授权，将地址栏中的完整回调地址粘贴回原标签页，
+点击“提交授权结果”。即使回调页面无法打开，也可以复制地址。HTTPS 和本机回环地址默认支持自动返回。
+网关保存每个上游的授权，所有接入的 Agent 共用该账号获准使用的工具。
 
 上游只有两种，对应配置里 `transport` 的两个取值：
 
@@ -180,15 +191,15 @@ call_tool(server="files", tool="read", args={"path":"/tmp/example.txt"})
   词列在 `unmatched`。`the`、`what`、`my` 这类虚词不参与匹配和计分，除非它们
   出现在工具名或服务器名里；整句都是虚词时结果为空，并把它们列进
   `unmatched`。查询要用目录所用的语言，目录可能中英混合，不确定时两种
-  语言的词都写上。`query` 里有一个词与某台已连接服务器的名字相同（忽略大小写，
+  语言的词都写上。`query` 里有一个词与某台可用服务器的名字相同（忽略大小写，
   `my-git` 和 `mygit` 算同一个名字）时，这次搜索只搜那台，返回的 `server` 是收窄
   后的名字；点到两台以上、点的那台没连上，或显式传了 `server` 时都不收窄。
 - `query` 描述工具能做什么。要处理的具体对象（仓库、人名、文件名）没有工具以它
   命名，应当写进 `call_tool` 的 `args`。查 `deepseek-harness` 只会得到空结果；
   查 `ask question about a github repository`，再把仓库名作为参数传给命中的工具。
 - `limit` 默认 **5**，范围 **1–20**。显式传 0、负数或大于 20 会报错。
-- `includeSchema` 默认 `false`；设为 `true` 时返回所选结果的完整 schema 和
-  annotations，默认数量仍为 5。准备调用通常取 1–3 个候选即可，schema 不截断。
+- 省略 `includeSchema` 时，每页前两个结果附带完整输入 schema、title 和 annotations，
+  其余结果返回摘要。设为 `true` 可展开整页，设为 `false` 可只取摘要。
 - 返回 `nextCursor` 表示还有下一页。保持 `query` 和 `server`，把它作为 `cursor`
   传回；可以改变 `limit` 和 `includeSchema`。
 
@@ -200,7 +211,7 @@ call_tool(server="files", tool="read", args={"path":"/tmp/example.txt"})
 每条命中还带 `requiredArgs`，列出该工具的必填参数名；没有必填或读不出 schema 时省略。
 跨服务器搜索会把命中摊开在多台服务器上，每台最多两条（命中只来自一台时不受限），
 想看一台的全部工具就用 `server` 浏览。
-跨服务器搜索时，未连接的服务器会列在 `unavailable` 里（名字与状态，最多五条，
+跨服务器搜索时，休眠服务器的工具仍可搜索。不可用的服务器会列在 `unavailable` 里（名字与状态，最多五条，
 其余用 `unavailableMore` 计数）；原因不重复，`list_servers` 和单台浏览都会给出，
 一切正常时该字段不出现。
 
@@ -260,6 +271,7 @@ data/
   logs/mcp-foyer.log   日志
   usage.json        工具使用计数（模型搜到、调用了哪些工具）
   embeddings.bin    嵌入模型的向量索引（开启后生成）
+  oauth/            网关保存的上游 OAuth 凭据
 ```
 
 改用别处：`--data-dir /path` 或环境变量 `MCP_FOYER_DATA_DIR`。
@@ -282,6 +294,7 @@ mcp-foyer config validate [file]       离线检查配置，一次报出全部�
 mcp-foyer servers list [--verbose]     列出服务器与各自状态
 mcp-foyer servers add <name> ...       添加服务器
 mcp-foyer status                       运行中实例的概况：连上了几台、在提供什么、谁连着
+mcp-foyer status --health-only         查询网关健康状态
 
 mcp-foyer tools list [--search 词]     列出/搜索 mcp-foyer 提供的工具
 mcp-foyer tools list --all             连没暴露的一起列，并标出各自的对外名字
@@ -296,4 +309,5 @@ mcp-foyer version                      输出版本
 以 `servers`、`tools` 开头的命令，以及 `mcp-foyer status` 与 `mcp-foyer ui`，
 都是**运行中实例的客户端**——它们通过管理 API 询问那个实例，因为只有它知道自己
 实际连上了哪些上游。默认从配置里的 `listen` 取地址，也可以用
-`--address host:port` 指定。
+`--address host:port` 指定。通过 HTTPS 反向代理访问远程网关时，可以传入
+`--address https://foyer.example.com`。

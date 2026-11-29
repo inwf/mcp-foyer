@@ -117,7 +117,7 @@ type searchToolsInput struct {
 	Query         string `json:"query,omitempty" jsonschema:"words describing the capability, matched against tool and server names and descriptions and parameter names, in any spelling (readFile finds read_file); a word matching one server's name searches that server alone; rarer words weigh more and a word matching nothing is ignored, not fatal. The directory may mix languages, so when unsure give the words in both. Supply query or server"`
 	Server        string `json:"server,omitempty" jsonschema:"exact server name to search within, or to browse when query is omitted; mcp-foyer for this endpoint's own tools"`
 	Limit         *int   `json:"limit,omitempty" jsonschema:"maximum number of results, from 1 to 20; default 5"`
-	IncludeSchema bool   `json:"includeSchema,omitempty" jsonschema:"also return each hit's complete input schema and annotations, so a call can be prepared from this one result; default false. Combine with a limit of 1 to 3"`
+	IncludeSchema *bool  `json:"includeSchema,omitempty" jsonschema:"omit to include the complete input schema and annotations of the first two hits per page; true includes them for every hit and false returns summaries only"`
 	Cursor        string `json:"cursor,omitempty" jsonschema:"nextCursor from the previous result, with the same query and server, to get the next page"`
 }
 
@@ -172,6 +172,7 @@ type serverState struct {
 
 const (
 	defaultSearchLimit = 5
+	defaultSchemaHits  = 2
 	maxSearchLimit     = 20
 )
 
@@ -197,37 +198,7 @@ func RegisterSystemTools(server *mcp.Server, ups Upstreams, cfgs Configs, sem Se
 		return nil, listServers(ups, cfgs), nil
 	})
 
-	mcp.AddTool(server, &mcp.Tool{
-		Name: ToolSearchTools,
-		Description: "Find tools on the servers behind this endpoint by describing the capability, or browse one server by giving " +
-			"server alone. Most tools are not in this tool list and are only reachable this way; every hit can then be called " +
-			"with call_tool(server, tool, args). Results are ranked best first, five per page by default, each hit naming " +
-			"the arguments the tool requires; includeSchema=true returns each hit's complete input schema so the call can " +
-			"be prepared from the same result. " +
-			"The query describes what a tool does; the particular thing to act on — a repository, a person, a file name — " +
-			"goes into call_tool's arguments, since no tool is named after it. " +
-			"Words that matched nothing are reported in unmatched; words too common to tell tools apart " +
-			"(the, what, my) are ignored, so a query made only of them comes back empty and names them. " +
-			"A query naming one server searches that server alone and reports it in server; " +
-			"a cross-server search spreads its hits, at most two per server unless only one matched; " +
-			"browse one server to see all it has. " +
-			"Servers that are not connected are named in unavailable, up to five, with unavailableMore counting the rest; " +
-			"browsing one gives the reason.",
-		Annotations: readOnly("Search tools"),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in searchToolsInput) (*mcp.CallToolResult, searchToolsOutput, error) {
-		out, err := searchTools(ctx, ups, cfgs, sem, own, in)
-		if err != nil {
-			return toolError(err), searchToolsOutput{}, nil
-		}
-		// What the model saw is the page, not everything that matched.
-		// The gateway's own tools are not counted: they are always there.
-		if in.Server != Name {
-			for _, hit := range out.Hits {
-				use.Searched(hit.Server, hit.Tool)
-			}
-		}
-		return nil, out, nil
-	})
+	registerSearchTool(server, searchDescription(ups, cfgs), ups, cfgs, sem, own, use)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: ToolGetToolDetails,
@@ -382,7 +353,7 @@ func ServerNamedIn(query string, ups Upstreams) string {
 	named := ""
 	for _, word := range strings.Fields(query) {
 		for _, status := range statuses {
-			if !status.Connected() || !namesServer(word, status.Name) {
+			if !status.Available() || !namesServer(word, status.Name) {
 				continue
 			}
 			if named != "" && named != status.Name {
@@ -448,7 +419,7 @@ func searchTools(ctx context.Context, ups Upstreams, cfgs Configs, sem Semantics
 	if in.Server == Name {
 		candidates = searchableOwn(all[Name])
 	} else {
-		candidates = Searchables(ups, cfgs, in.Server)
+		candidates = searchableTools(ups, cfg, all, in.Server)
 	}
 
 	// byOrigin is what includeSchema is answered from: the tool an origin
@@ -489,13 +460,20 @@ func searchTools(ctx context.Context, ups Upstreams, cfgs Configs, sem Semantics
 	if in.Server == "" {
 		out.Unavailable, out.UnavailableMore = unavailableServers(ups)
 	}
-	for _, hit := range hits[start:end] {
+	schemaHits := defaultSchemaHits
+	if in.IncludeSchema != nil {
+		schemaHits = 0
+		if *in.IncludeSchema {
+			schemaHits = end - start
+		}
+	}
+	for i, hit := range hits[start:end] {
 		result := searchToolHit{SearchHit: hit}
 		tool := byOrigin[Route{Server: hit.Server, Tool: hit.Tool}]
 		if tool != nil {
 			result.RequiredArgs = requiredArguments(tool.InputSchema)
 		}
-		if in.IncludeSchema {
+		if i < schemaHits {
 			detail := describeTool(hit.Server, tool, hit.Exposed)
 			result.Title = detail.Title
 			result.InputSchema = detail.InputSchema
@@ -515,7 +493,12 @@ func searchTools(ctx context.Context, ups Upstreams, cfgs Configs, sem Semantics
 // and what keeps the two from drifting apart.
 func Searchables(ups Upstreams, cfgs Configs, server string) []Searchable {
 	cfg := cfgs.Get()
-	all := UsableTools(ups.Tools(), cfg)
+	return searchableTools(ups, cfg, UsableTools(ups.Tools(), cfg), server)
+}
+
+// Rank and describe hits from the same catalog, even if an upstream
+// changes its tools while this page is being built.
+func searchableTools(ups Upstreams, cfg config.Config, all map[string][]*mcp.Tool, server string) []Searchable {
 	// Names are assigned over the complete exposed set before filtering;
 	// otherwise a collision on another server would give the wrong name.
 	names := PublishedNames(all, cfg)
@@ -629,7 +612,7 @@ func unavailableServers(ups Upstreams) ([]serverState, int) {
 	var out []serverState
 	more := 0
 	for _, status := range ups.Statuses() {
-		if status.Connected() {
+		if status.Available() {
 			continue
 		}
 		if len(out) == unavailableShown {
@@ -652,7 +635,7 @@ func requireServer(ups Upstreams, server string) error {
 		if status.Name != server {
 			continue
 		}
-		if !status.Connected() {
+		if !status.Available() {
 			// The state says the tools are out of reach; the recorded error
 			// says why, which is what a caller can relay to a person who
 			// could fix it.
