@@ -274,6 +274,8 @@ func (a *API) registerRoutes(api gin.IRoutes) {
 	api.POST("/servers/:name/connect", a.handleConnectServer)
 	api.POST("/servers/:name/disconnect", a.handleDisconnectServer)
 	api.POST("/servers/:name/oauth/login", a.handleOAuthLogin)
+	api.POST("/servers/:name/oauth/callback", a.handlePastedOAuthCallback)
+	api.POST("/servers/:name/oauth/cancel", a.handleCancelOAuth)
 	api.DELETE("/servers/:name/oauth", a.handleForgetOAuth)
 	api.GET("/oauth/callback", a.handleOAuthCallback)
 	api.GET("/servers/:name/tools", a.handleServerTools)

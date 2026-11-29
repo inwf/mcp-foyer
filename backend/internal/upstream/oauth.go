@@ -124,9 +124,26 @@ func (c *Conn) probeChallenge(ctx context.Context) (*bearerChallenge, error) {
 	}
 }
 
+// AuthorizationPrompt lets the browser callback verify its state and issuer
+// before consuming the pending sign-in.
+type AuthorizationPrompt struct {
+	URL           string
+	State         string
+	Issuer        string
+	RequireIssuer bool
+}
+
+// OAuthRedirectURI is the exact loopback callback registered with the provider.
+func (c *Conn) OAuthRedirectURI() string {
+	if c.cfg.OAuth == nil {
+		return ""
+	}
+	return c.cfg.OAuth.RedirectURI
+}
+
 // Authorize signs in through the upstream's discovered authorization server.
 // The new credentials replace the existing grant only after a successful exchange.
-func (c *Conn) Authorize(ctx context.Context, redirectURL string, fetch auth.AuthorizationCodeFetcher) error {
+func (c *Conn) Authorize(ctx context.Context, redirectURL string, fetch func(context.Context, AuthorizationPrompt) (*auth.AuthorizationResult, error)) error {
 	if c.grant == nil {
 		return errors.New("OAuth is not enabled for this server")
 	}
@@ -165,7 +182,9 @@ func (c *Conn) Authorize(ctx context.Context, redirectURL string, fetch auth.Aut
 	application.Scopes = slices.Compact(scopes)
 	state, verifier := rand.Text(), oauth2.GenerateVerifier()
 	target := application.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("resource", resource))
-	result, err := fetch(ctx, &auth.AuthorizationArgs{URL: target})
+	result, err := fetch(ctx, AuthorizationPrompt{
+		URL: target, State: state, Issuer: provider.Issuer, RequireIssuer: provider.AuthorizationResponseIssParameterSupported,
+	})
 	if err != nil {
 		return err
 	}

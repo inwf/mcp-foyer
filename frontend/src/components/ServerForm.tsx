@@ -6,6 +6,7 @@ import { ApiError } from '@/api/client';
 import { useServerActions } from '@/hooks/use-server-actions';
 import { KeyValueEditor, StringListEditor } from '@/components/KeyValueEditor';
 import { readPastedServer, withServerDefaults } from '@/lib/server-json';
+import { defaultOAuthRedirect, isLoopbackRedirect } from '@/lib/oauth-redirect';
 import { ExposedToolsEditor } from '@/components/ExposedToolsEditor';
 
 /*
@@ -85,6 +86,7 @@ function valuesFrom(name: string, server: MCPServer): ServerFormValues {
       issuer: server.oauth?.issuer ?? '',
       clientId: server.oauth?.clientId ?? '',
       clientSecret: server.oauth?.clientSecret ?? '',
+      redirectUri: server.oauth?.redirectUri ?? '',
     },
     exposedTools: server.exposedTools ?? [],
   };
@@ -130,6 +132,7 @@ export function serverFrom(values: ServerFormValues, original?: MCPServer): MCPS
       if (values.oauth.issuer?.trim()) server.oauth.issuer = values.oauth.issuer.trim();
       if (values.oauth.clientId?.trim()) server.oauth.clientId = values.oauth.clientId.trim();
       if (values.oauth.clientSecret) server.oauth.clientSecret = values.oauth.clientSecret;
+      if (values.oauth.redirectUri?.trim()) server.oauth.redirectUri = values.oauth.redirectUri.trim();
     }
   }
 
@@ -200,7 +203,7 @@ function markFields(
       marked.push({ name: path === 'oauth' ? 'oauthMode' : path, errors: [field.message] });
       continue;
     }
-    for (const key of ['issuer', 'clientId', 'clientSecret'] as const) {
+    for (const key of ['issuer', 'clientId', 'clientSecret', 'redirectUri'] as const) {
       if (path === `oauth.${key}`) marked.push({ name: ['oauth', key], errors: [field.message] });
     }
   }
@@ -479,11 +482,18 @@ function FormBody({
                   <Input.Password autoComplete="new-password" />
                 </Form.Item>
                 <Form.Item
+                  name={['oauth', 'redirectUri']}
                   label={t('form.oauthCallback')}
-                  htmlFor="oauth-callback"
-                  extra={t('form.oauthCallbackHint')}
+                  extra={t('form.oauthCallbackHint', { url: defaultOAuthRedirect(window.location.origin) })}
+                  rules={[{
+                    validator: async (_, value?: string) => {
+                      if (value?.trim() && !isLoopbackRedirect(value.trim())) {
+                        throw new Error(t('form.oauthCallbackInvalid'));
+                      }
+                    },
+                  }]}
                 >
-                  <Input id="oauth-callback" readOnly value={`${window.location.origin}/api/oauth/callback`} />
+                  <Input className="mono" autoComplete="off" placeholder={defaultOAuthRedirect(window.location.origin)} />
                 </Form.Item>
               </>
             )}

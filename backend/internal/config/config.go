@@ -352,4 +352,5 @@ type OAuth struct {
 	ClientID     string `yaml:"clientId,omitempty"`
 	ClientSecret string `yaml:"clientSecret,omitempty"`
 	Issuer       string `yaml:"issuer,omitempty"`
+	RedirectURI  string `yaml:"redirectUri,omitempty"`
 }

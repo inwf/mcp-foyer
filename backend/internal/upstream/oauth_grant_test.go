@@ -108,7 +108,7 @@ func TestAnOpenServerWithoutOAuthMetadataCanBeUsedAndReportsWhyLoginIsUnavailabl
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	err := conn.Authorize(t.Context(), server.URL+"/callback", func(context.Context, *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
+	err := conn.Authorize(t.Context(), server.URL+"/callback", func(context.Context, AuthorizationPrompt) (*auth.AuthorizationResult, error) {
 		t.Fatal("an open server without OAuth metadata prompted for login")
 		return nil, nil
 	})

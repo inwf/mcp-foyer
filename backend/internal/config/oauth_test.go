@@ -60,3 +60,31 @@ func TestOAuthRequiresAnUnambiguousUpstreamAndClientIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestRegisteredClientsCanUseTheirOwnLoopbackCallback(t *testing.T) {
+	server := config.DefaultMCPServer()
+	server.Transport, server.URL = config.TransportStreamableHTTP, "https://tools.example/mcp"
+	server.OAuth = &config.OAuth{Issuer: "https://issuer.example", ClientID: "registered"}
+	for _, callback := range []string{"http://localhost:8765/callback", "http://[::1]/login/return", "http://127.0.0.1:49152/"} {
+		server.OAuth.RedirectURI = callback
+		if err := config.ValidateServer("remote", server); err != nil {
+			t.Fatalf("registered callback %q: %v", callback, err)
+		}
+	}
+	for _, callback := range []string{
+		"/callback", "http://elsewhere.example/callback", "https://elsewhere.example/callback",
+		"http://user@localhost/callback", "http://localhost/callback?state=saved",
+		"http://localhost/callback#code", "http://localhost/callback#", "http://localhost:65536/callback",
+		"http://[::1%25lo]/callback",
+	} {
+		server.OAuth.RedirectURI = callback
+		err := config.ValidateServer("remote", server)
+		if !hasField(fieldsOf(t, err), "mcpServers.remote.oauth.redirectUri") {
+			t.Errorf("expected a callback field error for %q, got %v", callback, err)
+		}
+	}
+	server.OAuth = &config.OAuth{RedirectURI: "http://localhost/callback"}
+	if err := config.ValidateServer("remote", server); !hasField(fieldsOf(t, err), "mcpServers.remote.oauth.redirectUri") {
+		t.Errorf("a callback override needs a registered client: %v", err)
+	}
+}

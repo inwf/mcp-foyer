@@ -25,6 +25,7 @@ import { Nothing } from '@/components/Nothing';
 import { LogView } from '@/components/LogView';
 import { ServerForm } from '@/components/ServerForm';
 import { ServerConnectionActions } from '@/components/ServerConnectionActions';
+import { ServerLoginDialog } from '@/components/ServerLoginDialog';
 import { ToolCallDialog } from '@/components/ToolCallDialog';
 import { endpointOf, fullTime, relative } from '@/lib/format';
 import { cx } from '@/lib/cx';
@@ -446,6 +447,7 @@ export default function ServerDetail() {
         ]}
       />
 
+      <ServerLoginDialog actions={actions} />
       <ServerForm
         open={editing}
         onClose={() => setEditing(false)}

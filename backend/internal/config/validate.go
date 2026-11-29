@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -358,10 +359,19 @@ func validateOAuth(v *validator, field string, server MCPServer) {
 		v.add(field+".oauth", "pre-registered clients require both clientId and issuer")
 	}
 	if settings.Issuer != "" {
-		if err := ValidateOAuthURL(settings.Issuer); err != nil {
+		if u, err := parseOAuthURL(settings.Issuer); err != nil {
 			v.add(field+".oauth.issuer", "%s", err)
-		} else if u, _ := url.Parse(settings.Issuer); u.RawQuery != "" || u.ForceQuery {
+		} else if u.RawQuery != "" || u.ForceQuery {
 			v.add(field+".oauth.issuer", "cannot contain a query")
+		}
+	}
+	if settings.RedirectURI != "" {
+		u, err := parseOAuthURL(settings.RedirectURI)
+		switch {
+		case settings.ClientID == "":
+			v.add(field+".oauth.redirectUri", "requires a pre-registered client")
+		case err != nil || u.Scheme != "http" || u.RawQuery != "" || u.ForceQuery:
+			v.add(field+".oauth.redirectUri", "must be an HTTP loopback callback URL without user information, query or fragment")
 		}
 	}
 	if settings.ClientSecret != "" && (settings.ClientID == "" || settings.ClientSecret == RedactedValue) {
@@ -372,15 +382,25 @@ func validateOAuth(v *validator, field string, server MCPServer) {
 // ValidateOAuthURL accepts secure endpoints and the HTTP loopback exception
 // for native clients and local MCP servers.
 func ValidateOAuthURL(raw string) error {
+	_, err := parseOAuthURL(raw)
+	return err
+}
+
+func parseOAuthURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
-		return fmt.Errorf("OAuth requires an absolute URL without user information or fragment")
+	if err != nil || u.Hostname() == "" || u.User != nil || strings.Contains(raw, "#") {
+		return nil, fmt.Errorf("OAuth requires an absolute URL without user information or fragment")
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return nil, fmt.Errorf("OAuth URL port must be between 1 and 65535")
+		}
 	}
 	ip, _ := netip.ParseAddr(u.Hostname())
-	if u.Scheme != "https" && !(u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || ip.IsLoopback())) {
-		return fmt.Errorf("OAuth requires HTTPS or a loopback HTTP URL")
+	if u.Scheme != "https" && !(u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || (ip.IsLoopback() && ip.Zone() == ""))) {
+		return nil, fmt.Errorf("OAuth requires HTTPS or a loopback HTTP URL")
 	}
-	return nil
+	return u, nil
 }
 
 // validateToolLists rejects a tool that is both exposed and disabled.

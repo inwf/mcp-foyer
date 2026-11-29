@@ -107,6 +107,8 @@ Open the web console, go to **Servers** (服务器), and add a server or import 
 
 For an HTTP server that uses OAuth, select **自动注册** (dynamic registration), save the server, then choose **登录并授权** (sign in and authorize) on its detail page. If the provider requires a registered application, select **使用已有客户端** and enter its issuer and client credentials. Every Agent connected to this gateway uses the account authorized for that upstream. Foyer stores and refreshes the grant in its data directory.
 
+When accessing the console over HTTP on a public or LAN address, open the provider in a new tab and approve access. Copy the full callback URL from the address bar, paste it into the original tab, and choose **提交授权结果** (submit authorization result). You can copy the URL even if the callback page fails to load. HTTPS and loopback consoles return automatically by default.
+
 For a filesystem server inside Docker, you can also use the CLI:
 
 ```bash

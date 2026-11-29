@@ -55,6 +55,7 @@ export interface MCPServer {
     issuer?: string;
     clientId?: string;
     clientSecret?: string;
+    redirectUri?: string;
   };
 
   /** Empty or absent exposes no tools. */
@@ -247,6 +248,12 @@ export interface ServerView {
    *  both. Normally well below `status.toolCount` — that is the design. */
   exposedCount: number;
   disabledCount?: number;
+}
+
+export interface ServerLogin {
+  url: string;
+  mode: 'paste' | 'redirect';
+  redirectUri: string;
 }
 
 // ===== tools and resources =====

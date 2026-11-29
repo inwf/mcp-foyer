@@ -57,7 +57,7 @@ export function ServerConnectionActions({ server, actions, compact = false }: {
           iconOnly={compact}
           size={size}
           loading={login.isPending && login.variables === server.name}
-          disabled={forgetAuthorization.isPending && forgetAuthorization.variables === server.name}
+          disabled={login.isPending || (forgetAuthorization.isPending && forgetAuthorization.variables === server.name)}
           onClick={() => login.mutate(server.name)}
         />
       )}

@@ -23,6 +23,7 @@ import { ErrorNotice } from '@/components/ErrorNotice';
 import { Nothing } from '@/components/Nothing';
 import { ServerForm } from '@/components/ServerForm';
 import { ServerConnectionActions } from '@/components/ServerConnectionActions';
+import { ServerLoginDialog } from '@/components/ServerLoginDialog';
 import { ImportServers } from '@/components/ImportServers';
 import { ellipsize, endpointOf } from '@/lib/format';
 import { cx } from '@/lib/cx';
@@ -280,6 +281,7 @@ export default function Servers() {
       </Panel>
 
       <ImportServers open={importing} onClose={() => setImporting(false)} />
+      <ServerLoginDialog actions={actions} />
       <ServerForm open={adding} onClose={() => setAdding(false)} />
       <ServerForm
         open={editing !== null}

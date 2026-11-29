@@ -61,6 +61,10 @@ async function interact(req, res) {
   }
   assert.equal(interaction.prompt.name, 'consent');
   assert.equal(interaction.session.accountId, 'owner');
+  if (new URL(req.url, issuer).searchParams.get('decision') === 'deny') {
+    await provider.interactionFinished(req, res, { error: 'access_denied' }, { mergeWithLastSubmission: false });
+    return;
+  }
   const grant = interaction.grantId ? await provider.Grant.find(interaction.grantId)
     : new provider.Grant({ accountId: 'owner', clientId: interaction.params.client_id });
   const details = interaction.prompt.details;

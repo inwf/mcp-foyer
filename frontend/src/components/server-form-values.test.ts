@@ -39,7 +39,11 @@ describe('server form configuration', () => {
   it('removes registered credentials when choosing automatic registration or disabling OAuth', () => {
     const registered = {
       ...values, transport: 'streamable-http', url: 'https://example.com/mcp',
-      oauthMode: 'registered', oauth: { issuer: 'https://login.example.com', clientId: 'foyer', clientSecret: '[redacted]' },
+      oauthMode: 'registered',
+      oauth: {
+        issuer: 'https://login.example.com', clientId: 'foyer', clientSecret: '[redacted]',
+        redirectUri: 'http://127.0.0.1:4567/callback',
+      },
     } as const;
     const server = serverFrom(registered);
     expect(server.oauth).toEqual(registered.oauth);

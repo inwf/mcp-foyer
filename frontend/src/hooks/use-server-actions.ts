@@ -47,7 +47,10 @@ export function useServerActions() {
 
   const login = useMutation({
     mutationFn: endpoints.startServerLogin,
-    onSuccess: ({ url }) => window.location.assign(url),
+    gcTime: 0,
+    onSuccess: ({ mode, url }) => {
+      if (mode === 'redirect') window.location.assign(url);
+    },
     onError: report,
   });
 
@@ -75,5 +78,5 @@ export function useServerActions() {
     onSuccess: refresh,
   });
 
-  return { connect, disconnect, login, forgetAuthorization, remove, create, update };
+  return { connect, disconnect, login, forgetAuthorization, remove, create, update, refresh };
 }

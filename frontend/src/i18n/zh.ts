@@ -165,6 +165,17 @@ export const zh = {
     oauthForgetHint: '网关将断开与这台服务器的连接。重新登录后，各个客户端可继续使用它的工具。',
   },
 
+  oauthPaste: {
+    title: '授权 {{server}}',
+    open: '在新标签页打开授权页面',
+    instructions: '完成登录后，浏览器会前往 {{url}}。请从地址栏复制含有授权结果的完整地址，返回此处粘贴。即使回调页面无法打开，也可以复制地址。',
+    label: '完整回调地址',
+    invalid: '请粘贴本次授权完成后的完整回调地址，保留地址中的所有参数。',
+    submit: '提交授权结果',
+    restart: '重新开始授权',
+    success: '已完成 {{server}} 的授权',
+  },
+
   form: {
     name: '名称',
     nameHint: '字母、数字、中划线或下划线，最长 64 个字符',
@@ -184,7 +195,8 @@ export const zh = {
     oauthClientId: '客户端 ID',
     oauthClientSecret: '客户端密钥（可选）',
     oauthCallback: '回调地址',
-    oauthCallbackHint: '在授权服务的客户端设置中登记此地址。',
+    oauthCallbackHint: '默认回调地址为 {{url}}。若客户端已经登记了其他 HTTP 回环地址，可在此填写。',
+    oauthCallbackInvalid: '请填写 HTTP 回环地址，移除用户名、密码、查询参数和片段。',
     timeout: '超时',
     timeoutHint: '如 30s、2m',
     idleTimeout: '空闲回收时间',
