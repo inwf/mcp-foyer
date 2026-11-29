@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -47,7 +48,7 @@ type clientOptions struct {
 
 func (o *clientOptions) bind(flags *pflag.FlagSet) {
 	flags.StringVar(&o.address, "address", "",
-		"host:port of the running instance (default: from the configuration)")
+		"host:port or HTTPS origin of the running instance (default: from the configuration)")
 }
 
 // gatewayClient reaches a running instance's management API.
@@ -64,10 +65,17 @@ func (o *clientOptions) connect() (*gatewayClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &gatewayClient{
-		base: "http://" + address,
-		http: &http.Client{Timeout: clientTimeout},
-	}, nil
+	if !strings.Contains(address, "://") {
+		address = "http://" + address
+	}
+	origin, err := url.Parse(address)
+	if err != nil || (origin.Scheme != "http" && origin.Scheme != "https") ||
+		origin.Hostname() == "" || origin.User != nil || origin.RawQuery != "" ||
+		origin.Fragment != "" || (origin.Path != "" && origin.Path != "/") {
+		return nil, usagef("--address must specify host:port or an HTTP(S) origin")
+	}
+	client := &http.Client{Timeout: clientTimeout}
+	return &gatewayClient{base: strings.TrimSuffix(origin.String(), "/"), http: client}, nil
 }
 
 func (o *clientOptions) resolveAddress() (string, error) {

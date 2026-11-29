@@ -31,7 +31,7 @@ func Save(path string, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(path, data); err != nil {
+	if err := WritePrivateFile(path, data); err != nil {
 		return fmt.Errorf("write config %s: %w", path, err)
 	}
 	return nil
@@ -50,9 +50,9 @@ func Marshal(cfg Config) ([]byte, error) {
 	return data, nil
 }
 
-// writeFileAtomic writes data to path by way of a temporary file that is
-// renamed into place.
-func writeFileAtomic(path string, data []byte) error {
+// WritePrivateFile atomically replaces an owner-readable, owner-writable
+// file. Configuration and OAuth credentials share these permissions.
+func WritePrivateFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, configDirMode); err != nil {
 		return fmt.Errorf("create directory %s: %w", dir, err)

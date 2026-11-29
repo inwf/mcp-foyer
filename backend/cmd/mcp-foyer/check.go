@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"mcp-foyer/internal/access"
 	"mcp-foyer/internal/config"
 	"mcp-foyer/internal/logging"
 )
@@ -53,6 +54,9 @@ func selfCheck(dataDirFlag, configFlag string, stdout io.Writer) error {
 	}
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("%s: %w", cfgPath, err)
+	}
+	if _, err := access.Load(); err != nil {
+		return err
 	}
 
 	store := logging.NewStore(logging.DefaultCapacity)

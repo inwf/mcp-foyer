@@ -101,7 +101,7 @@
 
 .tools {
   display: grid;
-  grid-template-columns: minmax(220px, 320px) minmax(0, 1fr);
+  grid-template-columns: clamp(18rem, 38%, 26rem) minmax(0, 1fr);
   gap: var(--space-4);
   align-items: start;
 }
@@ -117,10 +117,10 @@
 }
 
 .toolRow {
-  display: flex;
-  gap: var(--space-3);
-  align-items: baseline;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--space-2);
+  align-items: center;
   width: 100%;
   padding: 12px var(--space-4);
   border: 0;
@@ -131,34 +131,28 @@
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   text-align: left;
-  cursor: pointer;
   transition:
     background var(--fast) var(--ease),
     border-color var(--fast) var(--ease),
     color var(--fast) var(--ease);
 }
 
-.toolRowName {
+.toolRowName,
+.toolExposed {
   overflow-wrap: anywhere;
 }
 
-/* The name a client actually calls. Quieter than the upstream name
-   because it is derived from it, not a second thing to learn. */
 .toolExposed {
-  flex: none;
   color: var(--ink-faint);
   font-size: var(--text-xs);
 }
 
-/* The row is a row of two controls now, so the part that selects the tool
-   is its own button and the switch sits outside it. Nesting the switch
-   inside the button would make every toggle also change the selection. */
+/* Both names use the full text column, including when the client name
+   has a long server prefix. */
 .toolPick {
-  display: flex;
-  flex: 1;
-  gap: var(--space-3);
-  align-items: baseline;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
   min-width: 0;
   padding: 0;
   border-radius: var(--radius-sm);

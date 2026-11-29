@@ -51,6 +51,7 @@ type sessionRow struct {
 // the first thing anyone does with one is send it a signal.
 func newStatusCommand(global *globalOptions, stdout io.Writer) *cobra.Command {
 	client := &clientOptions{global: global}
+	var healthOnly bool
 
 	cmd := &cobra.Command{
 		Use:   "status",
@@ -66,19 +67,24 @@ func newStatusCommand(global *globalOptions, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return reportStatus(cmd, hub, stdout)
+			return reportStatus(cmd, hub, stdout, healthOnly)
 		},
 	}
 	client.bind(cmd.Flags())
+	cmd.Flags().BoolVar(&healthOnly, "health-only", false, "only query the gateway's health endpoint")
 	return cmd
 }
 
-func reportStatus(cmd *cobra.Command, hub *gatewayClient, stdout io.Writer) error {
+func reportStatus(cmd *cobra.Command, hub *gatewayClient, stdout io.Writer, healthOnly bool) error {
 	ctx := cmd.Context()
 
 	var health healthResponse
 	if err := hub.get(ctx, "/health", &health); err != nil {
 		return err
+	}
+	if healthOnly {
+		fmt.Fprintln(stdout, health.Status)
+		return nil
 	}
 
 	var status gatewayStatusResponse

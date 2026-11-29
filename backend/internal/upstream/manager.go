@@ -26,17 +26,22 @@ var ErrUnknownServer = errors.New("no such server")
 //
 // It is safe for concurrent use.
 type Manager struct {
-	version string
-	log     *logging.Logger
-	bus     *events.Bus
+	version  string
+	log      *logging.Logger
+	bus      *events.Bus
+	oauthDir string
 
 	// own receives the manager's own records, as opposed to those about
 	// a particular server. Never nil, so callers need no guard.
 	own *slog.Logger
 
-	mu    sync.RWMutex
-	conns map[string]*Conn
-	cfgs  map[string]config.MCPServer
+	// applyMu serializes configuration changes with shutdown. Only Apply
+	// writes conns and cfgs. Readers can use the current map while an old
+	// connection finishes an authenticated DELETE or a token refresh.
+	applyMu sync.Mutex
+	mu      sync.RWMutex
+	conns   map[string]*Conn
+	cfgs    map[string]config.MCPServer
 
 	// desired marks the servers the manager means to keep connected:
 	// connecting, at startup or on demand, sets it; Disconnect, removal
@@ -58,19 +63,25 @@ type Manager struct {
 // NewManager returns an empty manager. Call [Manager.Apply] to populate
 // it from a configuration.
 func NewManager(version string, log *logging.Logger, bus *events.Bus) *Manager {
+	return NewAuthorizedManager(version, log, bus, "")
+}
+
+// NewAuthorizedManager keeps the grants for HTTP upstreams in credentialDirectory.
+func NewAuthorizedManager(version string, log *logging.Logger, bus *events.Bus, credentialDirectory string) *Manager {
 	own := slog.New(discardHandler{})
 	if log != nil {
 		own = log.For(logging.ModuleUpstream)
 	}
 	return &Manager{
-		version: version,
-		log:     log,
-		bus:     bus,
-		own:     own,
-		conns:   map[string]*Conn{},
-		cfgs:    map[string]config.MCPServer{},
-		desired: map[string]bool{},
-		busy:    map[string]bool{},
+		version:  version,
+		log:      log,
+		bus:      bus,
+		oauthDir: credentialDirectory,
+		own:      own,
+		conns:    map[string]*Conn{},
+		cfgs:     map[string]config.MCPServer{},
+		desired:  map[string]bool{},
+		busy:     map[string]bool{},
 	}
 }
 
@@ -81,48 +92,39 @@ func NewManager(version string, log *logging.Logger, bus *events.Bus) *Manager {
 // It returns the names that were added, removed and changed, which the
 // caller uses to decide what to connect.
 func (m *Manager) Apply(cfg config.Config) (added, removed, changed []string) {
-	m.mu.Lock()
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
 
+	next := make(map[string]*Conn, len(cfg.MCPServers))
 	for name, want := range cfg.MCPServers {
-		have, exists := m.cfgs[name]
+		conn, exists := m.conns[name]
 		switch {
 		case !exists:
-			m.conns[name] = m.newConn(name, want)
-			m.cfgs[name] = want
+			next[name] = m.newConn(name, want)
 			added = append(added, name)
-		case !sameServer(have, want):
-			// Settings that matter to a live session cannot be applied
-			// in place, so the connection is rebuilt.
+		case !sameServer(m.cfgs[name], want):
+			next[name] = m.newConn(name, want)
+			conn.retire(next[name].grant)
 			changed = append(changed, name)
-			m.cfgs[name] = want
+		default:
+			next[name] = conn
 		}
 	}
 
-	for name := range m.cfgs {
-		if _, stillWanted := cfg.MCPServers[name]; !stillWanted {
+	for name, conn := range m.conns {
+		if next[name] == nil {
+			conn.retire(nil)
 			removed = append(removed, name)
 		}
 	}
 
-	stale := make([]*Conn, 0, len(removed)+len(changed))
+	m.mu.Lock()
+	m.conns = next
+	m.cfgs = maps.Clone(cfg.MCPServers)
 	for _, name := range removed {
-		stale = append(stale, m.conns[name])
-		delete(m.conns, name)
-		delete(m.cfgs, name)
 		delete(m.desired, name)
 	}
-	for _, name := range changed {
-		stale = append(stale, m.conns[name])
-		m.conns[name] = m.newConn(name, m.cfgs[name])
-	}
 	m.mu.Unlock()
-
-	// Closing waits on child processes, so it happens outside the lock.
-	for _, conn := range stale {
-		if conn != nil {
-			_ = conn.Close()
-		}
-	}
 
 	slices.Sort(added)
 	slices.Sort(removed)
@@ -212,8 +214,62 @@ func (m *Manager) Disconnect(name string) error {
 	return conn.Close()
 }
 
+// An OAuth callback may arrive after a server has been replaced under the
+// same name. Only the connection that requested consent owns this operation.
+func (m *Manager) reconnectAuthorized(ctx context.Context, conn *Conn, revision uint64, record *oauthRecord) error {
+	select {
+	case conn.transition <- struct{}{}:
+		defer func() { <-conn.transition }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !conn.grant.loginCurrent(revision) {
+		return errGrantChanged
+	}
+	m.mu.Lock()
+	if m.conns[conn.name] != conn {
+		m.mu.Unlock()
+		return errGrantChanged
+	}
+	m.desired[conn.name] = true
+	m.busy[conn.name] = true
+	m.mu.Unlock()
+	defer m.releaseBusy(conn.name)
+
+	// The SDK drains in-flight calls and sends an authenticated DELETE in
+	// Close. Both must finish while the previous account is still active.
+	wasAvailable := conn.Status().Available()
+	conn.closeSession(StateDisconnected)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := conn.grant.saveLogin(revision, record); err != nil {
+		if wasAvailable {
+			return errors.Join(err, conn.connect(ctx))
+		}
+		return err
+	}
+	return conn.connect(ctx)
+}
+
+func (m *Manager) ForgetAuthorization(conn *Conn) error {
+	m.mu.Lock()
+	if m.conns[conn.name] != conn {
+		m.mu.Unlock()
+		return errGrantChanged
+	}
+	delete(m.desired, conn.name)
+	m.mu.Unlock()
+	return conn.ForgetAuthorization()
+}
+
 // CloseAll disconnects every server. Used at shutdown.
 func (m *Manager) CloseAll() {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
 	m.mu.Lock()
 	conns := slices.Collect(maps.Values(m.conns))
 	m.desired = map[string]bool{}
@@ -271,7 +327,7 @@ func (m *Manager) noteFailure(name string) {
 		m.mu.Unlock()
 		return
 	}
-	if _, ok := m.conns[name]; !ok {
+	if conn, ok := m.conns[name]; !ok || conn.waitingForLogin.Load() {
 		m.mu.Unlock()
 		return
 	}
@@ -298,7 +354,7 @@ func (m *Manager) reconnect(ctx context.Context, name string, policy RetryPolicy
 		if !ok {
 			return
 		}
-		if err := conn.Connect(ctx); err == nil && conn.Status().Available() {
+		if err := conn.Connect(ctx); (err == nil && conn.Status().Available()) || conn.waitingForLogin.Load() {
 			return
 		}
 	}
@@ -414,7 +470,11 @@ func (m *Manager) newConn(name string, cfg config.MCPServer) *Conn {
 	if m.log != nil {
 		deps.Logger = m.log.ForServer(logging.ModuleUpstream, name)
 	}
-	return New(name, cfg, m.version, deps)
+	conn := New(name, cfg, m.version, deps)
+	if cfg.OAuth != nil && m.oauthDir != "" {
+		conn.grant = newGrant(m.oauthDir, name, cfg)
+	}
+	return conn
 }
 
 // publish translates a connection's change notification into a bus

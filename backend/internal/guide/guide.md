@@ -57,6 +57,10 @@ mcp-foyer 对外说的是 **streamable HTTP**。以 Claude Code 为例：
 claude mcp add --transport http mcp-foyer http://127.0.0.1:7788/mcp
 ```
 
+要验证连接 `/mcp` 的 Agent，将环境变量 `MCP_FOYER_AUTH_FILE` 指向私有 JSON 文件，
+在其中的 `agents` 对象中为每个 Agent 设置独立的随机令牌。Agent 的每个 MCP 请求
+都需要携带自己的 `Authorization: Bearer <令牌>` 请求头。修改文件后重启网关生效。
+
 其他客户端如果只认 JSON 配置，写成这样：
 
 ```json
@@ -99,6 +103,13 @@ Web 和 CLI 的调用同样会被拒绝。
 `mcp-foyer tools list --all` 会显示禁用记录，并标记 `disabled`。
 
 ## 添加上游服务器
+
+HTTP 上游需要登录时，在控制台选择 OAuth 自动注册，保存服务器后打开详情页，
+点击“登录并授权”。提供方要求预先注册应用时，选择“使用已有客户端”，
+填写授权服务器标识、客户端 ID 以及提供方要求的密钥，并在提供方登记表单显示的回调地址。
+通过公网或局域网 HTTP 地址访问控制台时，在新标签页完成上游授权，将地址栏中的完整回调地址粘贴回原标签页，
+点击“提交授权结果”。即使回调页面无法打开，也可以复制地址。HTTPS 和本机回环地址默认支持自动返回。
+网关保存每个上游的授权，所有接入的 Agent 共用该账号获准使用的工具。
 
 上游只有两种，对应配置里 `transport` 的两个取值：
 
@@ -260,6 +271,7 @@ data/
   logs/mcp-foyer.log   日志
   usage.json        工具使用计数（模型搜到、调用了哪些工具）
   embeddings.bin    嵌入模型的向量索引（开启后生成）
+  oauth/            网关保存的上游 OAuth 凭据
 ```
 
 改用别处：`--data-dir /path` 或环境变量 `MCP_FOYER_DATA_DIR`。
@@ -282,6 +294,7 @@ mcp-foyer config validate [file]       离线检查配置，一次报出全部�
 mcp-foyer servers list [--verbose]     列出服务器与各自状态
 mcp-foyer servers add <name> ...       添加服务器
 mcp-foyer status                       运行中实例的概况：连上了几台、在提供什么、谁连着
+mcp-foyer status --health-only         查询网关健康状态
 
 mcp-foyer tools list [--search 词]     列出/搜索 mcp-foyer 提供的工具
 mcp-foyer tools list --all             连没暴露的一起列，并标出各自的对外名字
@@ -296,4 +309,5 @@ mcp-foyer version                      输出版本
 以 `servers`、`tools` 开头的命令，以及 `mcp-foyer status` 与 `mcp-foyer ui`，
 都是**运行中实例的客户端**——它们通过管理 API 询问那个实例，因为只有它知道自己
 实际连上了哪些上游。默认从配置里的 `listen` 取地址，也可以用
-`--address host:port` 指定。
+`--address host:port` 指定。通过 HTTPS 反向代理访问远程网关时，可以传入
+`--address https://foyer.example.com`。

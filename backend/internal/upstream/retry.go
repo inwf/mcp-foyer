@@ -106,6 +106,9 @@ func (c *Conn) ConnectWithRetry(ctx context.Context, policy RetryPolicy) error {
 		if err == nil {
 			return nil
 		}
+		if c.waitingForLogin.Load() {
+			return err
+		}
 		lastErr = err
 
 		// A cancelled context will not be any better on the next
