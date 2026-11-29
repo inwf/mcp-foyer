@@ -129,16 +129,24 @@ func TestTwoAgentsShareOneUpstreamLoginAcrossTokenRotationAndGatewayRestart(t *t
 			if registration == "dynamic" {
 				// The provider sets a 14-second lifetime. oauth2 refreshes
 				// within ten seconds of expiry, before the access token expires.
+				initialExpiry := readTokenExpiry(t, base)
 				time.Sleep(5 * time.Second)
 				echoThroughAgent(t, base, agents[0], "editor", true)
 				rotated := latest.Load()
 				if rotated == first {
 					t.Fatal("the first access token was not refreshed")
 				}
+				rotatedExpiry := readTokenExpiry(t, base)
+				if !rotatedExpiry.After(initialExpiry) {
+					t.Fatal("the console did not receive the refreshed access token deadline")
+				}
 				stop()
 				base, _ = launch()
 				console = base
 				waitForState(t, hostPort(t, base), "notes", "connected")
+				if readTokenExpiry(t, base).Before(rotatedExpiry) {
+					t.Fatal("the console lost the new deadline when the gateway restarted")
+				}
 				time.Sleep(5 * time.Second)
 				echoThroughAgent(t, base, agents[1], "terminal", true)
 				if latest.Load() == rotated {
@@ -149,6 +157,31 @@ func TestTwoAgentsShareOneUpstreamLoginAcrossTokenRotationAndGatewayRestart(t *t
 			echoThroughAgent(t, base, agents[0], "editor", false)
 		})
 	}
+}
+
+func readTokenExpiry(t *testing.T, base string) time.Time {
+	t.Helper()
+	resp := sendManagementRequest(t, http.DefaultClient, http.MethodGet, base, "/api/servers/notes", "", http.StatusOK)
+	defer resp.Body.Close()
+	var view struct{ TokenExpiry json.RawMessage }
+	if err := json.NewDecoder(resp.Body).Decode(&view); err != nil {
+		t.Fatal(err)
+	}
+	var expiry struct {
+		AccessExpiresAt  time.Time
+		HasRefreshToken  bool
+		RefreshExpiresAt time.Time
+	}
+	// Any additional member, including a raw credential, would reach the browser.
+	decoder := json.NewDecoder(bytes.NewReader(view.TokenExpiry))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&expiry); err != nil {
+		t.Fatal("invalid or unexpected fields in the public token expiry")
+	}
+	if !expiry.HasRefreshToken || expiry.AccessExpiresAt.IsZero() || !expiry.RefreshExpiresAt.After(expiry.AccessExpiresAt) {
+		t.Fatal("the console did not receive the deadlines of both issued tokens")
+	}
+	return expiry.AccessExpiresAt
 }
 
 func startIdentityProvider(t *testing.T, resource, redirect string) string {

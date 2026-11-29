@@ -203,10 +203,8 @@ func (c *Conn) Authorize(ctx context.Context, redirectURL string, fetch func(con
 		}
 		return errors.New("could not exchange the OAuth authorization code")
 	}
-	record := &oauthRecord{Client: application, Token: token, Resource: resource, Issuer: provider.Issuer, Scopes: application.Scopes}
-	if granted, ok := token.Extra("scope").(string); ok {
-		record.Scopes = strings.Fields(granted)
-	}
+	record := &oauthRecord{Client: application, Resource: resource, Issuer: provider.Issuer, Scopes: application.Scopes}
+	record.setToken(token, time.Now())
 	if err := ctx.Err(); err != nil {
 		return err
 	}

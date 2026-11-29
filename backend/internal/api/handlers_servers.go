@@ -18,10 +18,11 @@ import (
 // ServerView is one server as the API reports it: what it is configured
 // to be, and what it is currently doing.
 type ServerView struct {
-	Name       string          `json:"name"`
-	Config     wireServer      `json:"config"`
-	Status     upstream.Status `json:"status"`
-	Authorized bool            `json:"authorized,omitempty"`
+	Name        string                `json:"name"`
+	Config      wireServer            `json:"config"`
+	Status      upstream.Status       `json:"status"`
+	Authorized  bool                  `json:"authorized,omitempty"`
+	TokenExpiry *upstream.TokenExpiry `json:"tokenExpiry,omitempty"`
 
 	// Exposed counts the tools this server actually contributes to the
 	// gateway's tools/list.
@@ -72,7 +73,7 @@ func (a *API) viewOf(name string, server config.MCPServer) ServerView {
 		return view
 	}
 	view.Status = conn.Status()
-	view.Authorized = conn.Authorized()
+	view.Authorized, view.TokenExpiry = conn.AuthorizationStatus()
 	tools := conn.Tools()
 	view.Exposed = len(gateway.FilterTools(tools, server.ExposedTools))
 	for _, tool := range tools {

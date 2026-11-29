@@ -242,6 +242,11 @@ export interface ServerView {
   config: MCPServer;
   status: ServerStatus;
   authorized?: boolean;
+  tokenExpiry?: {
+    accessExpiresAt?: string;
+    hasRefreshToken: boolean;
+    refreshExpiresAt?: string;
+  };
   /** How many of the server's tools the gateway actually offers in its
    *  `tools/list`. The gateway computes this: it needs the configured
    *  list and the tools the server currently has, and only it holds

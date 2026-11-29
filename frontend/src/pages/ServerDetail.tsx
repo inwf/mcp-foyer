@@ -54,7 +54,7 @@ function OverviewTab({ server, forgetAuthorization }: {
   forgetAuthorization: ReturnType<typeof useServerActions>['forgetAuthorization'];
 }) {
   const { t } = useTranslation();
-  const { status, config } = server;
+  const { status, config, tokenExpiry } = server;
 
   const caps: Array<[string, boolean]> = [
     ['tools', status.hasTools],
@@ -106,6 +106,22 @@ function OverviewTab({ server, forgetAuthorization }: {
                 </Popconfirm>
               )}
             </div>
+          )}
+
+          {tokenExpiry && (
+            <>
+              <Fact
+                label={t('server.accessExpiresAt')}
+                value={tokenExpiry.accessExpiresAt ? fullTime(tokenExpiry.accessExpiresAt) : t('server.expiryUnknown')}
+                muted={!tokenExpiry.accessExpiresAt}
+              />
+              <Fact
+                label={t('server.refreshExpiresAt')}
+                value={tokenExpiry.refreshExpiresAt ? fullTime(tokenExpiry.refreshExpiresAt)
+                  : t(tokenExpiry.hasRefreshToken ? 'server.expiryUnknown' : 'server.refreshTokenAbsent')}
+                muted={!tokenExpiry.refreshExpiresAt}
+              />
+            </>
           )}
 
           <Fact
@@ -356,13 +372,14 @@ export default function ServerDetail() {
   const { remove, forgetAuthorization } = actions;
   const [editing, setEditing] = useState(false);
 
+  const current: Tab = isTab(tab) ? tab : 'overview';
   const server = useQuery({
     queryKey: keys.servers.one(name),
     queryFn: () => endpoints.getServer(name),
     enabled: name !== '',
+    // Upstream token rotation can happen while an Agent uses an existing connection.
+    refetchInterval: (query) => current === 'overview' && query.state.data?.tokenExpiry ? 30_000 : false,
   });
-
-  const current: Tab = isTab(tab) ? tab : 'overview';
 
   if (server.isPending) return <Skeleton active paragraph={{ rows: 6 }} />;
   if (server.isError) {

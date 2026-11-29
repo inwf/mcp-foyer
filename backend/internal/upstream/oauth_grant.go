@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,11 +27,49 @@ var errLoginRequired = errors.New("OAuth authorization required: sign in from th
 var errGrantChanged = errors.New("the server or its authorization changed during sign-in")
 
 type oauthRecord struct {
-	Client   *oauth2.Config `json:"client"`
-	Token    *oauth2.Token  `json:"token"`
-	Resource string         `json:"resource"`
-	Issuer   string         `json:"issuer"`
-	Scopes   []string       `json:"scopes,omitempty"`
+	Client           *oauth2.Config `json:"client"`
+	Token            *oauth2.Token  `json:"token"`
+	Resource         string         `json:"resource"`
+	Issuer           string         `json:"issuer"`
+	Scopes           []string       `json:"scopes,omitempty"`
+	RefreshExpiresAt time.Time      `json:"refreshExpiresAt,omitzero"`
+}
+
+// TokenExpiry contains only the metadata that may be shown in the console.
+type TokenExpiry struct {
+	AccessExpiresAt  time.Time `json:"accessExpiresAt,omitzero"`
+	HasRefreshToken  bool      `json:"hasRefreshToken"`
+	RefreshExpiresAt time.Time `json:"refreshExpiresAt,omitzero"`
+}
+
+func (r *oauthRecord) setToken(token *oauth2.Token, receivedAt time.Time) {
+	// A refresh response may retain the old token and omit its lifetime.
+	// A replacement token cannot inherit the previous token's deadline.
+	if r.Token == nil || token.RefreshToken == "" || token.RefreshToken != r.Token.RefreshToken {
+		r.RefreshExpiresAt = time.Time{}
+	}
+	if token.RefreshToken != "" {
+		for _, key := range []string{"refresh_token_expires_in", "refresh_expires_in"} {
+			value := token.Extra(key)
+			if value == nil || value == "" {
+				continue
+			}
+			// The SDK returns numbers for JSON and form responses; some
+			// providers send a decimal string. Keycloak uses zero for an
+			// offline token without a published refresh deadline.
+			r.RefreshExpiresAt = time.Time{}
+			seconds, err := strconv.ParseFloat(fmt.Sprint(value), 64)
+			if err == nil && seconds >= 0 && seconds <= float64(math.MaxInt64/int64(time.Second)) &&
+				math.Trunc(seconds) == seconds && (seconds > 0 || key != "refresh_expires_in") {
+				r.RefreshExpiresAt = receivedAt.Add(time.Duration(seconds) * time.Second)
+			}
+			break
+		}
+	}
+	r.Token = token
+	if granted, ok := token.Extra("scope").(string); ok {
+		r.Scopes = strings.Fields(granted)
+	}
 }
 
 // oauth2.Config.TokenSource constructs the refresh grant. The MCP resource
@@ -213,10 +253,8 @@ func (g *oauthGrant) token(ctx context.Context, client *http.Client, rejected st
 			}
 			return nil, errors.New("could not reach the OAuth token endpoint to refresh the credentials")
 		}
-		record.Token, g.dirty = token, true
-		if granted, ok := token.Extra("scope").(string); ok {
-			record.Scopes = strings.Fields(granted)
-		}
+		record.setToken(token, time.Now())
+		g.dirty = true
 	}
 	// A provider may rotate its refresh token. Preserve the new value in
 	// memory if the disk write fails so a retry saves the usable pair.
@@ -229,14 +267,20 @@ func (g *oauthGrant) token(ctx context.Context, client *http.Client, rejected st
 	return record.Token, nil
 }
 
-func (c *Conn) Authorized() bool {
+func (c *Conn) AuthorizationStatus() (authorized bool, expiry *TokenExpiry) {
 	if c.grant == nil {
-		return false
+		return false, nil
 	}
 	g := c.grant
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.loadLocked() == nil && (g.record.Token.Valid() || g.record.Token.RefreshToken != "")
+	if g.loadLocked() != nil {
+		return false, nil
+	}
+	token := g.record.Token
+	return token.Valid() || token.RefreshToken != "", &TokenExpiry{
+		AccessExpiresAt: token.Expiry, HasRefreshToken: token.RefreshToken != "", RefreshExpiresAt: g.record.RefreshExpiresAt,
+	}
 }
 
 func (c *Conn) ForgetAuthorization() error {

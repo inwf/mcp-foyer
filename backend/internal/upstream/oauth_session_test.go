@@ -120,8 +120,8 @@ func TestEditingRemovingAndStoppingAnAuthorizedUpstreamClosesItsRemoteSession(t 
 				}
 			}
 			saved := &Conn{grant: newGrant(dir, "notes", protected)}
-			if saved.Authorized() != (action != "remove") {
-				t.Errorf("saved authorization after %s = %v", action, saved.Authorized())
+			if authorized, _ := saved.AuthorizationStatus(); authorized != (action != "remove") {
+				t.Errorf("saved authorization after %s = %v", action, authorized)
 			}
 		})
 	}

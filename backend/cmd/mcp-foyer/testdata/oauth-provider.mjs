@@ -44,6 +44,9 @@ provider.on('grant.success', ctx => {
   const { grant_type, resource: requested } = ctx.oidc.params;
   if (grant_type === 'refresh_token' || grant_type === 'authorization_code') {
     assert.equal(requested, resource, 'the token request must name its MCP resource');
+    if (ctx.body.refresh_token) {
+      ctx.body.refresh_token_expires_in = ctx.oidc.entities.RefreshToken.remainingTTL;
+    }
   }
 });
 

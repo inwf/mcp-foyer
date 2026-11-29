@@ -96,6 +96,35 @@ func TestNewLoginsReuseOnlyTheRegistrationAndScopesOfTheDiscoveredResource(t *te
 	}
 }
 
+func TestOnlyTheCurrentRefreshTokenRetainsItsReportedDeadline(t *testing.T) {
+	now := time.Now()
+	original := grantedAccount().Token
+	withLifetime := original.WithExtra(map[string]any{"refresh_token_expires_in": float64(300)})
+	var record oauthRecord
+	record.setToken(withLifetime, now)
+	first := now.Add(5 * time.Minute)
+	if !record.RefreshExpiresAt.Equal(first) {
+		t.Fatal("the provider's refresh lifetime was not recorded at receipt")
+	}
+	record.setToken(original, now.Add(time.Minute))
+	if !record.RefreshExpiresAt.Equal(first) {
+		t.Fatal("an unchanged token lost its known deadline on refresh")
+	}
+	rotated := grantedAccount().Token
+	record.setToken(rotated, now)
+	if !record.RefreshExpiresAt.IsZero() {
+		t.Fatal("a rotated refresh token inherited the previous token's deadline")
+	}
+	record.setToken(rotated.WithExtra(map[string]any{"refresh_expires_in": "60"}), now)
+	if !record.RefreshExpiresAt.Equal(now.Add(time.Minute)) {
+		t.Fatal("the new deadline in a string-valued refresh response was ignored")
+	}
+	record.setToken(rotated.WithExtra(map[string]any{"refresh_expires_in": float64(0)}), now)
+	if !record.RefreshExpiresAt.IsZero() {
+		t.Fatal("an offline token with no deadline was reported as expiring")
+	}
+}
+
 func TestAnOpenServerWithoutOAuthMetadataCanBeUsedAndReportsWhyLoginIsUnavailable(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", testmcp.Handler(testmcp.ModeFull))
@@ -168,8 +197,8 @@ func TestACompletedBrowserLoginCannotRestoreAForgottenOrReplacedAccount(t *testi
 				t.Errorf("sign-in started before %s returned %v", action, err)
 			}
 			restarted := &Conn{grant: newGrant(dir, conn.Name(), cfg)}
-			if restarted.Authorized() != wantAuthorized {
-				t.Errorf("authorization after restart = %v, want %v", restarted.Authorized(), wantAuthorized)
+			if authorized, _ := restarted.AuthorizationStatus(); authorized != wantAuthorized {
+				t.Errorf("authorization after restart = %v, want %v", authorized, wantAuthorized)
 			}
 		})
 	}
