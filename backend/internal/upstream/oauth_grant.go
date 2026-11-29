@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/oauth2"
 
 	"mcp-foyer/internal/config"
@@ -40,6 +41,29 @@ type TokenExpiry struct {
 	AccessExpiresAt  time.Time `json:"accessExpiresAt,omitzero"`
 	HasRefreshToken  bool      `json:"hasRefreshToken"`
 	RefreshExpiresAt time.Time `json:"refreshExpiresAt,omitzero"`
+}
+
+// An unverified exp is a display hint. Keep it separate from oauth2.Token.Expiry,
+// which controls authorization and refresh decisions.
+func displayTokenExpiry(reported time.Time, raw string) time.Time {
+	if !reported.IsZero() || raw == "" {
+		return reported
+	}
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser(jwt.WithJSONNumber()).ParseUnverified(raw, claims); err != nil {
+		return time.Time{}
+	}
+	exp, err := claims.GetExpirationTime()
+	if err != nil || exp == nil {
+		return time.Time{}
+	}
+	at := exp.UTC()
+	// A date outside RFC 3339's range would prevent the entire server view
+	// from being serialized.
+	if at.Year() < 0 || at.Year() > 9999 {
+		return time.Time{}
+	}
+	return at
 }
 
 func (r *oauthRecord) setToken(token *oauth2.Token, receivedAt time.Time) {
@@ -279,7 +303,9 @@ func (c *Conn) AuthorizationStatus() (authorized bool, expiry *TokenExpiry) {
 	}
 	token := g.record.Token
 	return token.Valid() || token.RefreshToken != "", &TokenExpiry{
-		AccessExpiresAt: token.Expiry, HasRefreshToken: token.RefreshToken != "", RefreshExpiresAt: g.record.RefreshExpiresAt,
+		AccessExpiresAt:  displayTokenExpiry(token.Expiry, token.AccessToken),
+		HasRefreshToken:  token.RefreshToken != "",
+		RefreshExpiresAt: displayTokenExpiry(g.record.RefreshExpiresAt, token.RefreshToken),
 	}
 }
 

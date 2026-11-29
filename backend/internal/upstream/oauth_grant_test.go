@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"golang.org/x/oauth2"
 
@@ -122,6 +124,69 @@ func TestOnlyTheCurrentRefreshTokenRetainsItsReportedDeadline(t *testing.T) {
 	record.setToken(rotated.WithExtra(map[string]any{"refresh_expires_in": float64(0)}), now)
 	if !record.RefreshExpiresAt.IsZero() {
 		t.Fatal("an offline token with no deadline was reported as expiring")
+	}
+}
+
+func TestTheConsoleReadsJWTDeadlinesFromTheCurrentAndPreviouslySavedTokens(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign := func(claims jwt.MapClaims) string {
+		t.Helper()
+		raw, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	access, refresh := now.Add(time.Hour), now.Add(24*time.Hour)
+	accessJWT := sign(jwt.MapClaims{"exp": access.Unix()})
+	refreshJWT := sign(jwt.MapClaims{"exp": refresh.Unix()})
+	grant := newGrant(t.TempDir(), "notes", config.MCPServer{OAuth: &config.OAuth{}})
+	conn := &Conn{grant: grant}
+	record := grantedAccount()
+	record.setToken(&oauth2.Token{AccessToken: accessJWT, RefreshToken: refreshJWT}, now)
+	if err := grant.saveLogin(0, record); err != nil {
+		t.Fatal(err)
+	}
+	check := func(conn *Conn, wantAccess, wantRefresh time.Time, hasRefresh bool) {
+		t.Helper()
+		_, info := conn.AuthorizationStatus()
+		if info == nil || !info.AccessExpiresAt.Equal(wantAccess) || !info.RefreshExpiresAt.Equal(wantRefresh) || info.HasRefreshToken != hasRefresh {
+			t.Fatalf("unexpected console expiry: %+v", info)
+		}
+	}
+	check(conn, access, refresh, true)
+	check(&Conn{grant: &oauthGrant{path: grant.path}}, access, refresh, true)
+
+	// Each token's explicit lifetime takes precedence independently.
+	reportedAccess, reportedRefresh := now.Add(2*time.Hour), now.Add(48*time.Hour)
+	record.setToken(&oauth2.Token{AccessToken: accessJWT, RefreshToken: refreshJWT, Expiry: reportedAccess}, now)
+	check(conn, reportedAccess, refresh, true)
+	record.setToken((&oauth2.Token{AccessToken: accessJWT, RefreshToken: refreshJWT}).WithExtra(
+		map[string]any{"refresh_token_expires_in": reportedRefresh.Sub(now).Seconds()}), now)
+	check(conn, access, reportedRefresh, true)
+
+	// Rotation can replace a readable deadline with either another date
+	// or an unknown one. Previously displayed dates must not carry over.
+	record.setToken(&oauth2.Token{AccessToken: refreshJWT, RefreshToken: accessJWT}, now)
+	check(conn, refresh, access, true)
+	record.setToken(&oauth2.Token{AccessToken: rand.Text(), RefreshToken: sign(jwt.MapClaims{"iat": now.Unix()})}, now)
+	check(conn, time.Time{}, time.Time{}, true)
+	record.setToken(&oauth2.Token{AccessToken: sign(jwt.MapClaims{"exp": "invalid"})}, now)
+	check(conn, time.Time{}, time.Time{}, false)
+	record.setToken(&oauth2.Token{AccessToken: sign(jwt.MapClaims{"exp": int64(1) << 40})}, now)
+	check(conn, time.Time{}, time.Time{}, false)
+
+	// Decoding a claim for display must not change the credential that
+	// the OAuth transport uses or invalidate an existing authorization.
+	past := now.Add(-time.Hour)
+	record.setToken(&oauth2.Token{AccessToken: sign(jwt.MapClaims{"exp": past.Unix()})}, now)
+	check(conn, past, time.Time{}, false)
+	if token, err := grant.token(t.Context(), http.DefaultClient, ""); err != nil || !token.Expiry.IsZero() {
+		t.Fatal("displaying a JWT deadline changed the upstream grant")
 	}
 }
 
