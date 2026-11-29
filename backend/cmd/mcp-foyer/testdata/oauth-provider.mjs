@@ -41,7 +41,6 @@ const provider = new Provider(issuer, {
       },
     },
   },
-  issueRefreshToken: (_ctx, client) => client.grantTypeAllowed('refresh_token'),
   rotateRefreshToken: true,
   findAccount: (_ctx, sub) => accounts.includes(sub) ? { accountId: sub, claims: () => ({ sub }) } : undefined,
 });

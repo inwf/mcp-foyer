@@ -181,7 +181,11 @@ func (m *Manager) Authorize(ctx context.Context, c *Conn, redirectURL string, fe
 	slices.Sort(scopes)
 	application.Scopes = slices.Compact(scopes)
 	state, verifier := rand.Text(), oauth2.GenerateVerifier()
-	target := application.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("resource", resource))
+	options := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("resource", resource)}
+	if slices.Contains(application.Scopes, "offline_access") {
+		options = append(options, oauth2.ApprovalForce)
+	}
+	target := application.AuthCodeURL(state, options...)
 	result, err := fetch(ctx, AuthorizationPrompt{
 		URL: target, State: state, Issuer: provider.Issuer, RequireIssuer: provider.AuthorizationResponseIssParameterSupported,
 	})
