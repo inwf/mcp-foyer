@@ -216,7 +216,19 @@ func (m *Manager) Disconnect(name string) error {
 
 // An OAuth callback may arrive after a server has been replaced under the
 // same name. Only the connection that requested consent owns this operation.
-func (m *Manager) ReconnectAuthorized(ctx context.Context, conn *Conn) error {
+func (m *Manager) reconnectAuthorized(ctx context.Context, conn *Conn, revision uint64, record *oauthRecord) error {
+	select {
+	case conn.transition <- struct{}{}:
+		defer func() { <-conn.transition }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !conn.grant.loginCurrent(revision) {
+		return errGrantChanged
+	}
 	m.mu.Lock()
 	if m.conns[conn.name] != conn {
 		m.mu.Unlock()
@@ -227,13 +239,19 @@ func (m *Manager) ReconnectAuthorized(ctx context.Context, conn *Conn) error {
 	m.mu.Unlock()
 	defer m.releaseBusy(conn.name)
 
-	select {
-	case conn.transition <- struct{}{}:
-		defer func() { <-conn.transition }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	// The SDK drains in-flight calls and sends an authenticated DELETE in
+	// Close. Both must finish while the previous account is still active.
+	wasAvailable := conn.Status().Available()
 	conn.closeSession(StateDisconnected)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := conn.grant.saveLogin(revision, record); err != nil {
+		if wasAvailable {
+			return errors.Join(err, conn.connect(ctx))
+		}
+		return err
+	}
 	return conn.connect(ctx)
 }
 

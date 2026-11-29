@@ -217,6 +217,12 @@ func (g *oauthGrant) previousLogin(issuer, resource, redirect string) (*oauth2.C
 	return g.record.Client, scopes, nil
 }
 
+func (g *oauthGrant) loginCurrent(revision uint64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.state == grantActive && revision == g.revision
+}
+
 func (g *oauthGrant) saveLogin(revision uint64, record *oauthRecord) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -234,7 +240,6 @@ func (g *oauthGrant) forgetLocked() error {
 	if err := os.Remove(g.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove OAuth credentials: %w", err)
 	}
-	g.revision++
 	g.loaded, g.dirty, g.record, g.challenge = true, false, nil, nil
 	return nil
 }
@@ -325,6 +330,9 @@ func (c *Conn) ForgetAuthorization() error {
 		return errGrantChanged
 	}
 	defer g.mu.Unlock()
+	// Explicit logout cancels pending sign-ins. Expiry of the previous
+	// account during browser consent or session cleanup does not.
+	g.revision++
 	return g.forgetLocked()
 }
 

@@ -268,7 +268,7 @@ func (a *API) runOAuthLogin(login *oauthLogin) {
 		a.logins.mu.Unlock()
 	}()
 
-	login.err = login.conn.Authorize(login.ctx, login.redirectURI, func(ctx context.Context, prompt upstream.AuthorizationPrompt) (*auth.AuthorizationResult, error) {
+	login.err = a.opts.Upstreams.Authorize(login.ctx, login.conn, login.redirectURI, func(ctx context.Context, prompt upstream.AuthorizationPrompt) (*auth.AuthorizationResult, error) {
 		select {
 		case login.ready <- prompt:
 		case <-ctx.Done():
@@ -281,10 +281,6 @@ func (a *API) runOAuthLogin(login *oauthLogin) {
 			return nil, ctx.Err()
 		}
 	})
-	if login.err != nil {
-		return
-	}
-	login.err = a.opts.Upstreams.ReconnectAuthorized(login.ctx, login.conn)
 	a.syncGateway()
 }
 

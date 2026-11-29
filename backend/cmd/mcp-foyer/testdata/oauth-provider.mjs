@@ -16,6 +16,11 @@ server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const issuer = 'http://127.0.0.1:' + server.address().port;
 const key = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ format: 'jwk' });
+const accounts = ['owner', 'second'];
+const credentials = new Map(accounts.map(id => {
+  const authorization = 'Basic ' + Buffer.from(id + ':' + id + '-password').toString('base64');
+  return [authorization, id];
+}));
 const provider = new Provider(issuer, {
   jwks: { keys: [{ ...key, use: 'sig', alg: 'RS256' }] },
   cookies: { keys: [randomBytes(32).toString('hex')] },
@@ -38,7 +43,7 @@ const provider = new Provider(issuer, {
   },
   issueRefreshToken: (_ctx, client) => client.grantTypeAllowed('refresh_token'),
   rotateRefreshToken: true,
-  findAccount: (_ctx, sub) => sub === 'owner' ? { accountId: sub, claims: () => ({ sub }) } : undefined,
+  findAccount: (_ctx, sub) => accounts.includes(sub) ? { accountId: sub, claims: () => ({ sub }) } : undefined,
 });
 provider.on('grant.success', ctx => {
   const { grant_type, resource: requested } = ctx.oidc.params;
@@ -50,26 +55,26 @@ provider.on('grant.success', ctx => {
   }
 });
 
-const owner = 'Basic ' + Buffer.from('owner:owner-password').toString('base64');
 async function interact(req, res) {
   const interaction = await provider.interactionDetails(req, res);
-  if (req.method !== 'POST' || req.headers.authorization !== owner) {
+  const accountId = credentials.get(req.headers.authorization);
+  if (req.method !== 'POST' || !accountId) {
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Upstream account"' });
     res.end(interaction.prompt.name);
     return;
   }
   if (interaction.prompt.name === 'login') {
-    await provider.interactionFinished(req, res, { login: { accountId: 'owner' } }, { mergeWithLastSubmission: false });
+    await provider.interactionFinished(req, res, { login: { accountId } }, { mergeWithLastSubmission: false });
     return;
   }
   assert.equal(interaction.prompt.name, 'consent');
-  assert.equal(interaction.session.accountId, 'owner');
+  assert.equal(interaction.session.accountId, accountId);
   if (new URL(req.url, issuer).searchParams.get('decision') === 'deny') {
     await provider.interactionFinished(req, res, { error: 'access_denied' }, { mergeWithLastSubmission: false });
     return;
   }
   const grant = interaction.grantId ? await provider.Grant.find(interaction.grantId)
-    : new provider.Grant({ accountId: 'owner', clientId: interaction.params.client_id });
+    : new provider.Grant({ accountId, clientId: interaction.params.client_id });
   const details = interaction.prompt.details;
   if (details.missingOIDCScope) grant.addOIDCScope(details.missingOIDCScope.join(' '));
   for (const [indicator, scopes] of Object.entries(details.missingResourceScopes ?? {})) {

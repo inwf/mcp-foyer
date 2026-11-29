@@ -141,9 +141,9 @@ func (c *Conn) OAuthRedirectURI() string {
 	return c.cfg.OAuth.RedirectURI
 }
 
-// Authorize signs in through the upstream's discovered authorization server.
-// The new credentials replace the existing grant only after a successful exchange.
-func (c *Conn) Authorize(ctx context.Context, redirectURL string, fetch func(context.Context, AuthorizationPrompt) (*auth.AuthorizationResult, error)) error {
+// Authorize keeps the current MCP session available during browser sign-in.
+// Once the exchange succeeds, it reconnects the upstream with the new grant.
+func (m *Manager) Authorize(ctx context.Context, c *Conn, redirectURL string, fetch func(context.Context, AuthorizationPrompt) (*auth.AuthorizationResult, error)) error {
 	if c.grant == nil {
 		return errors.New("OAuth is not enabled for this server")
 	}
@@ -205,10 +205,7 @@ func (c *Conn) Authorize(ctx context.Context, redirectURL string, fetch func(con
 	}
 	record := &oauthRecord{Client: application, Resource: resource, Issuer: provider.Issuer, Scopes: application.Scopes}
 	record.setToken(token, time.Now())
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return c.grant.saveLogin(revision, record)
+	return m.reconnectAuthorized(ctx, c, revision, record)
 }
 
 func (b *bearerChallenge) discover(ctx context.Context, client *http.Client, registeredIssuer string) (*oauthex.AuthServerMeta, string, []string, error) {

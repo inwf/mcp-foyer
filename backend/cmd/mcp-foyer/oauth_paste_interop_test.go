@@ -70,14 +70,14 @@ func authorizeByPasting(t *testing.T, client *http.Client, console, issuer, redi
 	}
 	if testRejections {
 		browser, start := startLogin()
-		unsubmitted, _ := visitConsent(t, browser, issuer, start, false)
+		unsubmitted, _ := visitConsent(t, browser, issuer, start, "owner", false)
 		cookies := browser.Jar.Cookies(endpoint)
 		cancelPasteSignIn(t, browser, client, console, start)
 		browser.Jar.SetCookies(endpoint, cookies)
 		postCallback(browser, console, unsubmitted, http.StatusBadRequest, "")
 
 		browser, start = startLogin()
-		refused, _ := visitConsent(t, browser, issuer, start, true)
+		refused, _ := visitConsent(t, browser, issuer, start, "owner", true)
 		if refused.Query().Get("error") != "access_denied" {
 			t.Fatal("the authorization server did not return the user's consent denial")
 		}
@@ -86,7 +86,7 @@ func authorizeByPasting(t *testing.T, client *http.Client, console, issuer, redi
 	}
 
 	browser, start := startLogin()
-	callback, _ := visitConsent(t, browser, issuer, start, false)
+	callback, _ := visitConsent(t, browser, issuer, start, "owner", false)
 	query := callback.Query()
 	if query.Get("code") == "" || query.Get("state") == "" {
 		t.Fatal("the authorization server did not issue a code and state")

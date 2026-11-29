@@ -196,13 +196,14 @@ func TestAnOpenServerWithoutOAuthMetadataCanBeUsedAndReportsWhyLoginIsUnavailabl
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	cfg := config.MCPServer{Transport: config.TransportStreamableHTTP, URL: server.URL + "/mcp", OAuth: &config.OAuth{}}
-	conn := New("notes", cfg, "test", Deps{})
-	conn.grant = newGrant(t.TempDir(), conn.Name(), cfg)
-	if err := conn.Connect(t.Context()); err != nil {
+	m := NewAuthorizedManager("test", nil, nil, t.TempDir())
+	m.Apply(config.Config{MCPServers: map[string]config.MCPServer{"notes": cfg}})
+	conn, _ := m.Get("notes")
+	t.Cleanup(m.CloseAll)
+	if err := m.Connect(t.Context(), "notes", config.Startup{}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Close() })
-	err := conn.Authorize(t.Context(), server.URL+"/callback", func(context.Context, AuthorizationPrompt) (*auth.AuthorizationResult, error) {
+	err := m.Authorize(t.Context(), conn, server.URL+"/callback", func(context.Context, AuthorizationPrompt) (*auth.AuthorizationResult, error) {
 		t.Fatal("an open server without OAuth metadata prompted for login")
 		return nil, nil
 	})
@@ -279,10 +280,17 @@ func TestAnExpiredAccessTokenWithoutRefreshPermissionRequiresSignIn(t *testing.T
 	if err := g.saveLogin(0, account); err != nil {
 		t.Fatal(err)
 	}
+	pending, _, err := g.beginLogin()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := g.token(context.Background(), http.DefaultClient, ""); !errors.Is(err, errLoginRequired) {
 		t.Errorf("using expired authorization returned %v", err)
 	}
 	if _, err := newGrant(dir, "tasks", cfg).token(t.Context(), http.DefaultClient, ""); !errors.Is(err, errLoginRequired) {
 		t.Errorf("expired credentials remained on disk: %v", err)
+	}
+	if err := g.saveLogin(pending, grantedAccount()); err != nil {
+		t.Fatalf("expiry of the previous account interrupted the new sign-in: %v", err)
 	}
 }

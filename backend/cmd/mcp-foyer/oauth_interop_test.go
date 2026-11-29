@@ -39,7 +39,7 @@ func TestTwoAgentsShareOneUpstreamLoginAcrossTokenRotationAndGatewayRestart(t *t
 	if *oauthProviderDir == "" {
 		t.Skip("set -oauth-provider-dir to a directory with oidc-provider@9 installed")
 	}
-	for _, registration := range []string{"dynamic", "preregistered", "tool-triggered", "proactive", "paste-dynamic", "paste-preregistered"} {
+	for _, registration := range []string{"dynamic", "preregistered", "switch-account", "tool-triggered", "proactive", "paste-dynamic", "paste-preregistered"} {
 		t.Run(registration, func(t *testing.T) {
 			dir := isolated(t)
 			agents := []string{rand.Text(), rand.Text()}
@@ -79,7 +79,7 @@ func TestTwoAgentsShareOneUpstreamLoginAcrossTokenRotationAndGatewayRestart(t *t
 				issuers = []string{startIdentityProvider(t, resource, base+"/api/oauth/callback"), issuer}
 			}
 			toolsOnly := registration == "tool-triggered" || registration == "proactive"
-			latest := protectEchoServer(mux, issuer, resource, issuers, toolsOnly)
+			upstream := protectEchoServer(mux, issuer, resource, issuers, toolsOnly)
 			protected.Start()
 			t.Cleanup(func() { stop(); protected.Close() })
 
@@ -110,17 +110,44 @@ func TestTwoAgentsShareOneUpstreamLoginAcrossTokenRotationAndGatewayRestart(t *t
 			if paste {
 				authorizeByPasting(t, consoleClient, console, issuer, redirect, registration == "paste-dynamic")
 			} else {
-				clientID = authorizeInBrowser(t, base, issuer)
+				clientID = authorizeInBrowser(t, base, issuer, "owner", false)
 			}
 			echoThroughAgent(t, base, agents[0], "editor", true)
-			first := latest.Load()
+			first := upstream.lastPost.Load()
 			echoThroughAgent(t, base, agents[1], "terminal", true)
-			if first == nil || latest.Load() != first {
+			if first == nil || upstream.lastPost.Load().token != first.token {
 				t.Fatal("the two agents did not share the upstream access token")
+			}
+			if registration == "switch-account" {
+				if first.account != "owner" || first.session == "" {
+					t.Fatal("the first account did not establish an upstream session")
+				}
+				authorizeInBrowser(t, base, issuer, "second", true)
+				echoThroughAgent(t, base, agents[1], "terminal", true)
+				current := upstream.lastPost.Load()
+				if current.account != "owner" || current.session != first.session || upstream.lastDelete.Load() != nil {
+					t.Fatal("declining the account switch interrupted the original session")
+				}
+				authorizeInBrowser(t, base, issuer, "second", false)
+				closed := upstream.lastDelete.Load()
+				if closed == nil {
+					t.Fatal("the gateway did not send DELETE for the original session")
+				}
+				if closed.session != first.session {
+					t.Fatal("the gateway sent DELETE for a different session")
+				}
+				if closed.account != "owner" || closed.status != http.StatusNoContent {
+					t.Fatalf("old session DELETE authenticated as %q and returned HTTP %d", closed.account, closed.status)
+				}
+				echoThroughAgent(t, base, agents[0], "editor", true)
+				current = upstream.lastPost.Load()
+				if current.account != "second" || current.session == "" || current.session == first.session {
+					t.Fatal("the agent did not use a new session belonging to the second account")
+				}
 			}
 			if registration == "tool-triggered" {
 				callThroughAgent(t, base, agents[1], "terminal", "notes_sleep", map[string]int{"seconds": 0}, "slept", false)
-				if authorizeInBrowser(t, base, issuer) != clientID {
+				if authorizeInBrowser(t, base, issuer, "owner", false) != clientID {
 					t.Fatal("requesting additional scopes registered a new OAuth client")
 				}
 				callThroughAgent(t, base, agents[1], "terminal", "notes_sleep", map[string]int{"seconds": 0}, "slept", true)
@@ -132,8 +159,8 @@ func TestTwoAgentsShareOneUpstreamLoginAcrossTokenRotationAndGatewayRestart(t *t
 				initialExpiry := readTokenExpiry(t, base)
 				time.Sleep(5 * time.Second)
 				echoThroughAgent(t, base, agents[0], "editor", true)
-				rotated := latest.Load()
-				if rotated == first {
+				rotated := upstream.lastPost.Load()
+				if rotated.token == first.token {
 					t.Fatal("the first access token was not refreshed")
 				}
 				rotatedExpiry := readTokenExpiry(t, base)
@@ -149,7 +176,7 @@ func TestTwoAgentsShareOneUpstreamLoginAcrossTokenRotationAndGatewayRestart(t *t
 				}
 				time.Sleep(5 * time.Second)
 				echoThroughAgent(t, base, agents[1], "terminal", true)
-				if latest.Load() == rotated {
+				if upstream.lastPost.Load().token == rotated.token {
 					t.Fatal("the restarted gateway did not refresh the account again")
 				}
 			}
@@ -220,13 +247,37 @@ func startIdentityProvider(t *testing.T, resource, redirect string) string {
 	}
 }
 
-func protectEchoServer(mux *http.ServeMux, issuer, resource string, issuers []string, toolsOnly bool) *atomic.Value {
-	latest := new(atomic.Value)
+type upstreamPost struct {
+	account, session, token string
+}
+
+type upstreamDelete struct {
+	account, session string
+	status           int
+}
+
+type observedOAuthRequests struct {
+	lastPost   atomic.Pointer[upstreamPost]
+	lastDelete atomic.Pointer[upstreamDelete]
+}
+
+type deleteResponse struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *deleteResponse) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func protectEchoServer(mux *http.ServeMux, issuer, resource string, issuers []string, toolsOnly bool) *observedOAuthRequests {
+	observed := new(observedOAuthRequests)
 	metadata := "/.well-known/oauth-protected-resource/mcp"
 	mux.Handle(metadata, auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
 		Resource: resource, AuthorizationServers: issuers, ScopesSupported: []string{"tools"},
 	}))
-	verify := func(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+	verify := func(ctx context.Context, token string, request *http.Request) (*auth.TokenInfo, error) {
 		form := url.Values{"token": {token}}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, issuer+"/token/introspection", strings.NewReader(form.Encode()))
 		if err != nil {
@@ -252,17 +303,36 @@ func protectEchoServer(mux *http.ServeMux, issuer, resource string, issuers []st
 		if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 			return nil, err
 		}
-		if !info.Active || info.Audience != resource || info.Subject != "owner" {
+		if !info.Active || info.Audience != resource || (info.Subject != "owner" && info.Subject != "second") {
 			return nil, auth.ErrInvalidToken
 		}
-		latest.Store(token)
+		if request.Method == http.MethodPost {
+			observed.lastPost.Store(&upstreamPost{
+				account: info.Subject,
+				session: request.Header.Get("Mcp-Session-Id"),
+				token:   token,
+			})
+		}
 		return &auth.TokenInfo{UserID: info.Subject, Scopes: strings.Fields(info.Scope), Expiration: time.Unix(info.Expiry, 0)}, nil
 	}
 	public := testmcp.Handler(testmcp.ModeFull)
+	serveSession := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			public.ServeHTTP(w, r)
+			return
+		}
+		response := &deleteResponse{ResponseWriter: w}
+		public.ServeHTTP(response, r)
+		observed.lastDelete.Store(&upstreamDelete{
+			account: auth.TokenInfoFromContext(r.Context()).UserID,
+			session: r.Header.Get("Mcp-Session-Id"),
+			status:  response.status,
+		})
+	})
 	protected := func(scope string) http.Handler {
 		return auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{
 			Scopes: []string{scope}, ResourceMetadataURL: strings.TrimSuffix(resource, "/mcp") + metadata,
-		})(public)
+		})(serveSession)
 	}
 	if toolsOnly {
 		echo, sleep := protected("tools"), protected("extra")
@@ -294,7 +364,7 @@ func protectEchoServer(mux *http.ServeMux, issuer, resource string, issuers []st
 	} else {
 		mux.Handle("/mcp", protected("tools"))
 	}
-	return latest
+	return observed
 }
 
 func sendManagementRequest(t *testing.T, client *http.Client, method, base, path, body string, want int) *http.Response {
@@ -366,7 +436,7 @@ func cancelBrowserSignIn(t *testing.T, base string) {
 	sendManagementRequest(t, browser, http.MethodGet, base, current, "", http.StatusBadRequest).Body.Close()
 }
 
-func authorizeInBrowser(t *testing.T, base, issuer string) string {
+func authorizeInBrowser(t *testing.T, base, issuer, account string, deny bool) string {
 	t.Helper()
 	browser := signInBrowser(t, http.DefaultClient, issuer)
 	start := startBrowserSignIn(t, browser, base)
@@ -374,11 +444,19 @@ func authorizeInBrowser(t *testing.T, base, issuer string) string {
 	if start.Mode != "redirect" || start.RedirectURI != redirect {
 		t.Fatalf("loopback console offered mode %q with redirect %q", start.Mode, start.RedirectURI)
 	}
-	callback, clientID := visitConsent(t, browser, issuer, start, false)
+	callback, clientID := visitConsent(t, browser, issuer, start, account, deny)
 	path := callback.RequestURI()
 	sendManagementRequest(t, http.DefaultClient, http.MethodGet, base, path, "", http.StatusBadRequest).Body.Close()
 	originalCookies := browser.Jar.Cookies(callback)
-	sendManagementRequest(t, browser, http.MethodGet, base, path, "", http.StatusSeeOther).Body.Close()
+	response := sendManagementRequest(t, browser, http.MethodGet, base, path, "", http.StatusSeeOther)
+	response.Body.Close()
+	wantLocation := "/servers/notes/overview"
+	if deny {
+		wantLocation += "?oauth=denied"
+	}
+	if response.Header.Get("Location") != wantLocation {
+		t.Fatalf("authorization callback did not redirect to %s", wantLocation)
+	}
 	// Replay the exact original cookies as well as the original response.
 	browser.Jar.SetCookies(callback, originalCookies)
 	sendManagementRequest(t, browser, http.MethodGet, base, path, "", http.StatusBadRequest).Body.Close()
@@ -400,7 +478,7 @@ func signInBrowser(t *testing.T, client *http.Client, issuer string) *http.Clien
 	}}
 }
 
-func visitConsent(t *testing.T, browser *http.Client, issuer string, start browserSignIn, deny bool) (*url.URL, string) {
+func visitConsent(t *testing.T, browser *http.Client, issuer string, start browserSignIn, account string, deny bool) (*url.URL, string) {
 	t.Helper()
 	authorizationURL, err := url.Parse(start.URL)
 	if err != nil || authorizationURL.Scheme+"://"+authorizationURL.Host != issuer || authorizationURL.Query().Get("client_id") == "" ||
@@ -427,7 +505,7 @@ func visitConsent(t *testing.T, browser *http.Client, issuer string, start brows
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.SetBasicAuth("owner", "owner-password")
+		req.SetBasicAuth(account, account+"-password")
 		response, err = browser.Do(req)
 		if err != nil {
 			t.Fatal(err)

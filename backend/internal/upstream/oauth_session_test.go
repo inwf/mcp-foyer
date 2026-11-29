@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,56 @@ import (
 	"mcp-foyer/internal/config"
 	"mcp-foyer/internal/testmcp"
 )
+
+func TestCancelingAnAccountSwitchWhileClosingTheOldSessionKeepsItsSavedCredentials(t *testing.T) {
+	deleting, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	notes := testmcp.Handler(testmcp.ModeToolsOnly)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			close(deleting)
+			<-release
+		}
+		notes.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	m := NewAuthorizedManager("test", nil, nil, dir)
+	t.Cleanup(m.CloseAll)
+	t.Cleanup(resume)
+	cfg := config.MCPServer{Transport: config.TransportStreamableHTTP, URL: server.URL, OAuth: &config.OAuth{}}
+	m.Apply(config.Config{MCPServers: map[string]config.MCPServer{"notes": cfg}})
+	conn, _ := m.Get("notes")
+	previous := grantedAccount()
+	if err := conn.grant.saveLogin(0, previous); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Connect(t.Context(), "notes", config.Startup{}); err != nil {
+		t.Fatal(err)
+	}
+	revision, _, err := conn.grant.beginLogin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- m.reconnectAuthorized(ctx, conn, revision, grantedAccount()) }()
+	select {
+	case <-deleting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the upstream did not receive the session DELETE")
+	}
+	cancel()
+	resume()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceling the account switch returned %v", err)
+	}
+	saved, err := newGrant(dir, "notes", cfg).token(t.Context(), http.DefaultClient, "")
+	if err != nil || saved.AccessToken != previous.Token.AccessToken {
+		t.Fatalf("the previous account could not be reused after restart: %v", err)
+	}
+}
 
 func TestEditingRemovingAndStoppingAnAuthorizedUpstreamClosesItsRemoteSession(t *testing.T) {
 	for _, action := range []string{"edit", "remove", "shutdown"} {
